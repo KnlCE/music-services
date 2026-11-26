@@ -1,0 +1,92 @@
+[plugin]
+# `music_provider` and the UI Kit both arrive in 0.2.7; an older Astra refuses
+# the manifest outright, because `[capabilities]` is a closed set.
+min_astra_version = "0.2.7"
+id = "music-services"
+name = "Music Services"
+version = "0.1.0"
+description = "Yandex Music, Spotify, YouTube Music, SoundCloud and VK in Astra's music player: like in the service, the queue, search and play by voice."
+author = "KNICE"
+license = "MIT"
+
+[entry]
+command = "python"
+# `-u`: unbuffered, or the supervisor reports a failed spawn for a plugin that
+# registered fine.
+args = ["-u", "-m", "src.plugin"]
+runtimes = ["python"]
+
+# `[capabilities]` is what the daemon may call INTO this plugin.
+[capabilities]
+music_provider = true
+ui_contributions = true
+
+# Nothing: the settings page asks this plugin over `callBackend`, and the
+# plugin calls no host RPC beyond the ones every plugin may.
+[permissions]
+
+# Sign-in tokens are NOT here: this document is plain JSON in Astra's
+# settings. They live in the OS keyring (src/credentials.py).
+[config]
+schema = """
+{
+  "type": "object",
+  "properties": {
+    "yandex_enabled": {
+      "type": "boolean", "default": true,
+      "title": "$config.yandex_enabled.title",
+      "description": "$config.yandex_enabled.description"
+    },
+    "spotify_enabled": {
+      "type": "boolean", "default": true,
+      "title": "$config.spotify_enabled.title",
+      "description": "$config.spotify_enabled.description"
+    },
+    "spotify_client_id": {
+      "type": "string", "default": "",
+      "title": "$config.spotify_client_id.title",
+      "description": "$config.spotify_client_id.description"
+    },
+    "ytmusic_enabled": {
+      "type": "boolean", "default": true,
+      "title": "$config.ytmusic_enabled.title",
+      "description": "$config.ytmusic_enabled.description"
+    },
+    "web_players_enabled": {
+      "type": "boolean", "default": true,
+      "title": "$config.web_players_enabled.title",
+      "description": "$config.web_players_enabled.description"
+    },
+    "preferred_service": {
+      "type": "string", "default": "auto",
+      "enum": ["auto", "yandex", "spotify", "ytmusic"],
+      "title": "$config.preferred_service.title",
+      "description": "$config.preferred_service.description"
+    },
+    "spotify_redirect_port": {
+      "type": "integer", "default": 43821, "minimum": 1024, "maximum": 65535,
+      "title": "$config.spotify_redirect_port.title",
+      "description": "$config.spotify_redirect_port.description",
+      "x-astra-advanced": true
+    },
+    "pear_port": {
+      "type": "integer", "default": 26538, "minimum": 1024, "maximum": 65535,
+      "title": "$config.pear_port.title",
+      "description": "$config.pear_port.description",
+      "x-astra-advanced": true
+    },
+    "ytmd_port": {
+      "type": "integer", "default": 9863, "minimum": 1024, "maximum": 65535,
+      "title": "$config.ytmd_port.title",
+      "description": "$config.ytmd_port.description",
+      "x-astra-advanced": true
+    },
+    "wnp_port": {
+      "type": "integer", "default": 6420, "minimum": 1024, "maximum": 65535,
+      "title": "$config.wnp_port.title",
+      "description": "$config.wnp_port.description",
+      "x-astra-advanced": true
+    }
+  }
+}
+"""

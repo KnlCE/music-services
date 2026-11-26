@@ -1,0 +1,13 @@
+# `music_provider` and `Plugin.on_start` arrive in the SDK release after 0.6.2.
+# Until it is on PyPI this line cannot resolve (the local clone still says
+# 0.6.2), so for development build `.venv` by hand: everything below except
+# this line, plus `-e <AstraPlugins>/astra-plugin-sdk-python`. A `.venv`
+# without `.astra-venv.json` is one Astra uses as-is and never rebuilds.
+astra-plugin-sdk>=0.7,<0.8
+grpcio>=1.60.0
+protobuf>=4.25.0
+httpx>=0.27,<1
+keyring>=24
+websockets>=13,<18
+yandex-music[async,ynison]>=3.2.2,<4
+ytmusicapi>=1.10,<2

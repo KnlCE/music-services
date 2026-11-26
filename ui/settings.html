@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en"><head>
+<script src="http://astra-plugin.localhost/bridge/astra-bridge.js"></script>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music services</title>
+<style>
+  /* No height on html/body: Astra sizes the section to this document. The 2px
+     keep the cards' focus rings inside the frame. */
+  body { margin: 0; }
+  #app { padding: 2px; }
+  .ms-page { display: flex; flex-direction: column; gap: 12px; }
+  .ms-intro { margin: 0; color: var(--color-text-muted); line-height: var(--line-height-body); }
+  .ms-name { font-weight: var(--font-weight-heading); }
+  .ms-detail { margin: 6px 0 0; opacity: .7; font-size: .92em; }
+  .ms-steps { margin: 6px 0 0; padding-left: 20px; }
+  .ms-steps li { margin: 4px 0; }
+  .ms-code { font-family: var(--font-mono, monospace); font-size: 1.35em; letter-spacing: .12em; user-select: all; }
+  .ms-uri { font-family: var(--font-mono, monospace); user-select: all; word-break: break-all; }
+  .ms-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .ms-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+</style>
+</head>
+<body><div id="app"></div>
+<script type="module" src="./settings.js"></script></body></html>
