@@ -43,7 +43,6 @@ browser extension, not web pages.
 ## Development
 
 ```bash
-pip install -e <AstraPlugins>/astra-plugin-sdk-python   # until SDK 0.7 is on PyPI
 pip install -e ".[dev]"
 pytest
 astra-plugin check . --strict
