@@ -412,7 +412,19 @@ class YandexAdapter(Adapter):
 
         return utils.get_active_device(self._state)
 
-    def _require_player(self):
+    def _available_device(self):
+        device = self._active_device()
+        if device is not None:
+            return device
+        if self._state is None:
+            return None
+        own_id = self._ynison.device_id if self._ynison is not None else ""
+        for d in self._state.devices or ():
+            if d.info and d.info.device_id and d.info.device_id != own_id:
+                return d
+        return None
+
+    def _require_player(self, *, allow_inactive_device: bool = False):
         if self._ynison is None:
             raise MusicError(NOT_CONFIGURED, "Yandex Music is not connected")
         if self._state is None:
@@ -422,7 +434,8 @@ class YandexAdapter(Adapter):
                 if self._ynison_refused
                 else "Yandex Music's remote control is still connecting. Try again in a few seconds.",
             )
-        if self._active_device() is None:
+        device = self._available_device() if allow_inactive_device else self._active_device()
+        if device is None:
             raise MusicError(NO_ACTIVE_DEVICE, "Nothing is playing Yandex Music. Open it on any device first.")
         return self._state.player_state
 
@@ -752,7 +765,17 @@ class YandexAdapter(Adapter):
     async def play(self, ref: str, query: str, kind: str, mode: str, session_key: str) -> Item:
         from yandex_music.ynison.models import ynison_state  # noqa: PLC0415
 
-        player = self._require_player()
+        player = self._require_player(allow_inactive_device=True)
+        if self._active_device() is None:
+            device = self._available_device()
+            if device is not None:
+                await self._send(
+                    ynison_state.PutYnisonStateRequest(
+                        update_active_device=ynison_state.UpdateActiveDevice(
+                            device_id_optional=device.info.device_id
+                        )
+                    )
+                )
         if not ref:
             if kind == WAVE:
                 ref = make_ref(SERVICE, WAVE, "user:onyourwave")

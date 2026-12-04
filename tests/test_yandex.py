@@ -314,3 +314,36 @@ def test_oauth_refresh_uses_the_device_flow_app_identity(monkeypatch):
     Response.status = 400
     with pytest.raises(_RefreshRejected):
         asyncio.run(_exchange_refresh_token("original"))
+
+
+def test_play_activates_available_device_when_none_is_active(monkeypatch):
+    from types import SimpleNamespace
+
+    a = adapter()
+    a._state.active_device_id_optional = ""
+    sent = []
+
+    async def fake_send(req):
+        sent.append(req)
+
+    class FakeYnison:
+        device_id = "astra"
+
+    a._ynison = FakeYnison()
+    monkeypatch.setattr(a, "_send", fake_send)
+
+    async def fake_search(query, kind, limit):
+        return [SimpleNamespace(ref="yandex:track:111:222")]
+
+    async def fake_resolve(kind, ident):
+        track = SimpleNamespace(id="111:222", title="Династия", artists=[], albums=[], duration_ms=180000, cover_uri=None)
+        return [track], "111", "TRACK", ""
+
+    monkeypatch.setattr(a, "search", fake_search)
+    monkeypatch.setattr(a, "_resolve", fake_resolve)
+
+    item = asyncio.run(a.play("", "Династия Медкид", "track", "now", "yandex"))
+    assert item.title == "Династия"
+    assert len(sent) == 2
+    assert sent[0].update_active_device.device_id_optional == "dev1"
+    assert sent[1].update_player_state is not None
