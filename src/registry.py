@@ -139,6 +139,13 @@ class Registry:
         """
         if service_id:
             for adapter in self._live():
+                if any(s.service_id == service_id and s.status == "ready" for s in adapter.services()):
+                    return adapter
+            for adapter in self._live():
+                supports = getattr(adapter, "supports_service", None)
+                if callable(supports) and supports(service_id):
+                    return adapter
+            for adapter in self._live():
                 if any(s.service_id == service_id for s in adapter.services()):
                     return adapter
             raise MusicError(NOT_CONFIGURED, f"'{service_id}' is not connected")

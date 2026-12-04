@@ -4,11 +4,83 @@
 <script src="http://astra-plugin.localhost/bridge/astra-bridge.js"></script>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music services</title>
 <style>
-  /* No height on html/body: Astra sizes the section to this document. The 2px
-     keep the cards' focus rings inside the frame. */
-  body { margin: 0; }
-  #app { padding: 2px; }
-  .ms-page { display: flex; flex-direction: column; gap: 12px; }
+  body { margin: 0; color-scheme: light dark; }
+  #app { padding: clamp(16px, 4vw, 42px); }
+  .ms-page { display: flex; flex-direction: column; gap: 16px; max-width: 760px; margin: auto; }
+  .ms-page h1 { margin: 0; }
+  .ms-field { display: grid; gap: 6px; margin: 12px 0; }
+  .ms-field label { font-weight: 600; }
+  .ms-field small { color: var(--color-text-muted, inherit); }
+  .ms-page {
+    --ms-edge: color-mix(in srgb, currentColor 28%, transparent);
+    --ms-fill: color-mix(in srgb, currentColor 8%, transparent);
+    --ms-accent: light-dark(#285d52, #a6d6c7);
+    --ms-on-accent: light-dark(#fff, #102c26);
+    overflow-wrap: anywhere;
+  }
+  .ms-field > input, .ms-save {
+    box-sizing: border-box;
+    font: inherit;
+    color: inherit;
+    min-height: 40px;
+    padding: 8px 14px;
+    border: 1px solid var(--ms-edge);
+    border-radius: 10px;
+    background: var(--ms-fill);
+  }
+  .ms-field > input { width: min(100%, 360px); }
+  .ms-options { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+  .ms-options label { position: relative; cursor: pointer; }
+  .ms-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .ms-options span { display: block; padding: 8px 12px; border: 1px solid var(--ms-edge); border-radius: 999px; }
+  .ms-options input:checked + span, .ms-switch:checked, .ms-save:not(:disabled) {
+    color: var(--ms-on-accent);
+    background: var(--ms-accent);
+    border-color: var(--ms-accent);
+  }
+  .ms-switch {
+    appearance: none;
+    display: grid;
+    align-items: center;
+    width: 44px;
+    height: 26px;
+    flex: 0 0 44px;
+    box-sizing: border-box;
+    margin: 0 0 0 auto;
+    padding: 3px;
+    color: inherit;
+    border: 1px solid var(--ms-edge);
+    border-radius: 999px;
+    background: var(--ms-fill);
+    cursor: pointer;
+  }
+  .ms-switch::before { content: ''; width: 16px; height: 16px; border-radius: 50%; background: currentColor; }
+  .ms-switch:checked::before { justify-self: end; }
+  .ms-page :focus-visible, .ms-options input:focus-visible + span { outline: 2px solid var(--ms-accent); outline-offset: 3px; }
+  .ms-advanced { padding: 0 14px; border: 1px solid var(--ms-edge); border-radius: 12px; }
+  .ms-advanced > summary { cursor: pointer; padding: 12px 0; }
+  .ms-guide-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    max-width: 100%;
+    padding: 5px 11px;
+    border: 1px solid var(--ms-edge);
+    border-radius: 9px;
+    color: inherit;
+    background: var(--ms-fill);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .ms-guide-button:hover, .ms-guide-button[aria-expanded='true'] {
+    border-color: var(--ms-accent);
+    background: color-mix(in srgb, var(--ms-accent) 14%, transparent);
+  }
+  .ms-dashboard { margin: 4px 0; color: var(--ms-accent); }
+  .ms-save { align-self: flex-start; cursor: pointer; }
+  .ms-save:disabled, .ms-switch:disabled, .ms-options:disabled { opacity: .55; cursor: default; }
   .ms-intro { margin: 0; color: var(--color-text-muted); line-height: var(--line-height-body); }
   .ms-name { font-weight: var(--font-weight-heading); }
   .ms-detail { margin: 6px 0 0; opacity: .7; font-size: .92em; }

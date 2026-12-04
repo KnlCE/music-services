@@ -12,6 +12,7 @@ session key or item reference it names.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import webbrowser
 
@@ -24,6 +25,7 @@ from astra_plugin_sdk import (
     MusicSession,
     Plugin,
     UiContribution,
+    tool,
     ui_call,
 )
 
@@ -37,6 +39,7 @@ from .model import (
     Session,
 )
 from .registry import Registry
+from .settings import DEFAULTS, ERROR_KEYS, SettingsStore, validate_settings
 from .services.base import Context
 from .services.spotify import SpotifyAdapter
 from .services.wnp import WebNowPlayingAdapter
@@ -52,12 +55,12 @@ LINKS = {
     "spotify_dashboard": "https://developer.spotify.com/dashboard",
     "pear": "https://github.com/pear-devs/pear-desktop",
     "ytmd": "https://ytmdesktop.app",
-    "wnp": "https://wnp.keifufu.dev/extension/getting-started",
+    "wnp": "https://chromewebstore.google.com/detail/webnowplaying/jfakgfcdgpghbbefmdfjkbdlibjgnbli",
 }
 
 #: Every string `ui/settings.js` shows; resolved here, in Astra's language.
 
-# The section's mark in Settings' rail and heading: a note, in Astra's own icon
+# A note in Astra's own icon
 # style (Solar Linear, stroke 1.5, painted with the surrounding text colour).
 SETTINGS_ICON = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" '
@@ -76,15 +79,18 @@ UI_KEYS = (
     "ui.howTo",
     "ui.turnedOff",
     "ui.failed",
+    "ui.serviceError",
+    "ui.status.connecting",
+    "ui.ytmusic.checkDesktop",
     "ui.yandex.help",
     "ui.yandex.code",
     "ui.yandex.openAgain",
+    "ui.spotify.premium",
     "ui.spotify.help",
     "ui.spotify.step1",
     "ui.spotify.step2",
     "ui.spotify.step3",
     "ui.spotify.step4",
-    "ui.spotify.premium",
     "ui.spotify.dashboard",
     "ui.spotify.noClientId",
     "ui.spotify.waiting",
@@ -179,14 +185,18 @@ def _wire_session(session: Session) -> MusicSession:
 
 
 class MusicServices(Plugin):
-    def __init__(self, credentials: Credentials | None = None):
+    def __init__(self, credentials: Credentials | None = None, settings_store: SettingsStore | None = None):
         super().__init__()
         # Tests pass a store in a temporary directory; the real one is the keyring.
         self.credentials = credentials or Credentials()
+        self._settings_store = settings_store or SettingsStore()
+        self._saved_settings: dict = {}
+        self._settings = DEFAULTS.copy()
+        self._settings_lock = asyncio.Lock()
         self.registry = Registry(self._publish)
         ctx = Context(
             credentials=self.credentials,
-            settings=lambda: self.config,
+            settings=lambda: self._settings,
             changed=self.registry.changed,
             open_url=self._open_url,
             covered=self._covered,
@@ -194,32 +204,37 @@ class MusicServices(Plugin):
         for adapter in (YandexAdapter(ctx), SpotifyAdapter(ctx), YouTubeMusicAdapter(ctx), WebNowPlayingAdapter(ctx)):
             self.registry.add(adapter)
         self._started = False
-        self._applied: dict[str, tuple] = {}
 
-    # ── lifecycle ──────────────────────────────────────────────────────────────
     async def on_start(self):
-        self._started = True
-        self._applied = self._startup_settings()
-        await self.registry.apply(self._enabled())
+        async with self._settings_lock:
+            self._saved_settings = self._settings_store.load()
+            self._started = True
+            await self._apply_settings(self._effective_settings(self.config))
 
     async def on_config_changed(self, config):
-        if not self._started:
-            return
-        settings = self._startup_settings()
-        changed = [a for a, values in settings.items() if values != self._applied.get(a)]
-        self._applied = settings
-        for adapter_id in changed:
-            await self.registry.restart(adapter_id)
-        await self.registry.apply(self._enabled())
+        async with self._settings_lock:
+            if self._started:
+                await self._apply_settings(self._effective_settings(config))
 
-    def _startup_settings(self) -> dict[str, tuple]:
-        return {a: tuple(self.config.get(k) for k in keys) for a, keys in RESTART_KEYS.items()}
+    def _effective_settings(self, config: object) -> dict:
+        legacy, _ = validate_settings(config)
+        return {**DEFAULTS, **legacy, **self._saved_settings}
+
+    async def _apply_settings(self, settings: dict):
+        previous = self._settings
+        self._settings = settings
+        enabled = {adapter_id: settings[key] for adapter_id, key in ENABLE_KEYS.items()}
+        for adapter_id, keys in RESTART_KEYS.items():
+            if enabled[adapter_id] and self.registry.is_enabled(adapter_id) and any(
+                previous[key] != settings[key] for key in keys
+            ):
+                await self.registry.restart(adapter_id)
+        await self.registry.apply(enabled)
 
     async def on_shutdown(self):
-        await self.registry.stop_all()
-
-    def _enabled(self) -> dict[str, bool]:
-        return {adapter_id: bool(self.config.get(key, True)) for adapter_id, key in ENABLE_KEYS.items()}
+        async with self._settings_lock:
+            self._started = False
+            await self.registry.stop_all()
 
     def _publish(self, services: list[ServiceState], sessions: list[Session]) -> None:
         self.music.publish([_wire_service(s) for s in services], [_wire_session(s) for s in sessions])
@@ -280,15 +295,33 @@ class MusicServices(Plugin):
         return [_wire_item(i) for i in found[: request.limit]]
 
     async def music_play(self, request):
+        log.info(
+            "music_play: query=%r item_ref=%r kind=%r service_id=%r session_key=%r",
+            request.query,
+            request.item_ref,
+            request.kind,
+            request.service_id,
+            request.session_key,
+        )
         try:
             if request.item_ref:
                 adapter = self.registry.for_ref(request.item_ref)
             else:
-                preferred = str(self.config.get("preferred_service", "auto") or "auto")
+                preferred = self._settings["preferred_service"]
                 adapter = self.registry.for_play(request.service_id, request.session_key, preferred)
-            item = await adapter.play(
-                request.item_ref, request.query, request.kind or TRACK, request.mode or "now", request.session_key
-            )
+            if isinstance(adapter, WebNowPlayingAdapter):
+                item = await adapter.play(
+                    request.item_ref,
+                    request.query,
+                    request.kind or TRACK,
+                    request.mode or "now",
+                    request.session_key,
+                    service_id=request.service_id,
+                )
+            else:
+                item = await adapter.play(
+                    request.item_ref, request.query, request.kind or TRACK, request.mode or "now", request.session_key
+                )
         except MusicError as error:
             raise _refusal(error) from error
         # A session key Astra already knows, or none: the daemon turns it into a
@@ -300,15 +333,59 @@ class MusicServices(Plugin):
         )
         return MusicPlayed(item=_wire_item(item), session_key=key)
 
+    @tool(
+        "Read playlists, mixes, genres, and sections currently visible on the open browser music page "
+        "(VK Music, Yandex Music, YouTube Music, Spotify Web, SoundCloud)."
+    )
+    async def web_music_list_page(self, query: str = "", service: str = ""):
+        wnp = self.registry.adapter("wnp")
+        if not isinstance(wnp, WebNowPlayingAdapter) or not self.registry.is_enabled("wnp"):
+            return {"items": [], "error": "Web players integration is disabled."}
+        search_query = f"{service} {query}".strip() if service else query
+        items = await wnp.search(search_query, "playlist", 20)
+        return {
+            "items": [
+                {"title": i.title, "subtitle": i.subtitle, "kind": i.kind, "service": i.service_id}
+                for i in items
+            ]
+        }
+
+    @tool(
+        "Play a specific song, track, artist, playlist, mix, genre, new releases ('новинки'), or favorites in the browser music player "
+        "(VK Music, Yandex Music, YouTube Music, Spotify Web, SoundCloud). "
+        "Use this for any named track/song/playlist/genre/mix (e.g. query='она танцует', query='новинки', query='вк микс', query='плейлист дня 1'). "
+        "NEVER use this to like or unlike the currently playing track — use control_media(action='like'/'unlike') instead."
+    )
+    async def web_music_play(self, query: str, kind: str = "", service: str = ""):
+        wnp = self.registry.adapter("wnp")
+        if not isinstance(wnp, WebNowPlayingAdapter) or not self.registry.is_enabled("wnp"):
+            return {"ok": False, "error": "Web players integration is disabled."}
+        lower = (query or "").strip().lower()
+        if lower in {"лайк", "лайкни", "лайкни трек", "лайкни песню", "поставь лайк", "like", "like track", "like song"}:
+            sessions = wnp.sessions()
+            if sessions:
+                try:
+                    await wnp.control(sessions[0].key, "like", "")
+                    return {"ok": True, "action": "like", "title": sessions[0].title}
+                except MusicError as error:
+                    return {"ok": False, "error": error.message}
+        try:
+            item = await wnp.play("", query, kind or TRACK, "now", "", service_id=service)
+            return {
+                "ok": True,
+                "service": item.service_id,
+                "title": item.title,
+                "kind": item.kind,
+            }
+        except MusicError as error:
+            return {"ok": False, "error": error.message}
+
     # ── the settings panel ─────────────────────────────────────────────────────
     async def get_ui_contributions(self) -> list[UiContribution]:
-        # A section of Settings: Astra draws the frame, the heading (`label`) and
-        # the rail entry (`icon_svg`); `height=0` lets the frame follow the page,
-        # which grows and shrinks as services are connected and their steps open.
         return [
             UiContribution(
-                id="music-services-settings",
-                slot="settings.custom",
+                id="settings",
+                slot="page.custom",
                 url="settings.html",
                 label="$settings.title",
                 icon_svg=SETTINGS_ICON,
@@ -318,6 +395,40 @@ class MusicServices(Plugin):
                 pointer_events=True,
             )
         ]
+
+    @ui_call("settings.get")
+    async def settings_get(self, **_params):
+        keys = (
+            "settings.title", *ERROR_KEYS,
+            "ui.settings.title", "ui.settings.auto", "ui.settings.advanced",
+            "ui.settings.save", "ui.settings.saved",
+            *(f"config.{key}.{suffix}" for key in DEFAULTS for suffix in ("title", "description")),
+        )
+        async with self._settings_lock:
+            return {
+                "settings": self._settings.copy(),
+                "language": self.language,
+                "strings": {key: self.i18n.t(key) for key in keys},
+            }
+
+    @ui_call("settings.save")
+    async def settings_save(self, settings=None, **_params):
+        patch, errors = validate_settings(settings)
+        if errors:
+            return {"errors": errors}
+        async with self._settings_lock:
+            updated = {**self._settings, **patch}
+            try:
+                self._settings_store.save(updated)
+            except OSError:
+                log.exception("could not save music settings")
+                return {"errors": {"_form": "ui.settings.saveFailed"}}
+            self._saved_settings = updated
+            if self._started:
+                await self._apply_settings(updated)
+            else:
+                self._settings = updated
+            return {"settings": updated.copy()}
 
     @ui_call
     async def services_status(self, **_params):
@@ -367,6 +478,11 @@ class MusicServices(Plugin):
     @ui_call
     async def open_link(self, target: str = "", **_params):
         """Open one of the pages the settings page points at — by name, never a URL it sends."""
+        if target == "wnp":
+            from .extension_installer import install_extension  # noqa: PLC0415
+
+            install_extension()
+            return {"ok": True}
         url = LINKS.get(target)
         if url is None:
             return {"ok": False}

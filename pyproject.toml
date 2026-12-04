@@ -18,7 +18,8 @@ dependencies = [
 [project.optional-dependencies]
 # `pip install -e ".[dev]"`, then `pytest`. The harness itself ships in the SDK,
 # so this extra adds the runner and nothing else.
-dev = ["pytest>=7.0", "pytest-asyncio>=0.23"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.24"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

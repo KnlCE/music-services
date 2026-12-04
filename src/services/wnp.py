@@ -31,11 +31,13 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import logging
 import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
+from urllib.parse import quote
 
 from ..model import (
     LIKE,
@@ -45,13 +47,17 @@ from ..model import (
     NOT_SUPPORTED,
     PAUSE,
     PLAY,
+    PLAYLIST,
     PREVIOUS,
     REPEAT,
     SEEK,
     SHUFFLE,
+    TRACK,
     UNAVAILABLE,
     UNLIKE,
     VOLUME,
+    WAVE,
+    Item,
     MusicError,
     ServiceState,
     Session,
@@ -120,11 +126,108 @@ FIELDS = (
 )
 TEXT_FIELDS = {"name", "title", "artist", "album", "cover"}
 
+WEB_SERVICES: dict[str, dict[str, str]] = {
+    "vk": {
+        "title": "VK Music",
+        "home": "https://vk.ru/music",
+        "liked": "https://vk.ru/music",
+        "playlists": "https://vk.ru/music",
+        "search": "https://vk.ru/audios?q={q}",
+    },
+    "yandex": {
+        "title": "Yandex Music",
+        "home": "https://music.yandex.ru/home",
+        "liked": "https://music.yandex.ru/collection",
+        "playlists": "https://music.yandex.ru/collection",
+        "search": "https://music.yandex.ru/search?text={q}",
+    },
+    "ytmusic": {
+        "title": "YouTube Music",
+        "home": "https://music.youtube.com/",
+        "liked": "https://music.youtube.com/playlist?list=LM",
+        "playlists": "https://music.youtube.com/library/playlists",
+        "search": "https://music.youtube.com/search?q={q}",
+    },
+    "spotify": {
+        "title": "Spotify",
+        "home": "https://open.spotify.com/",
+        "liked": "https://open.spotify.com/collection/tracks",
+        "playlists": "https://open.spotify.com/collection/playlists",
+        "search": "https://open.spotify.com/search/{q}",
+    },
+    "soundcloud": {
+        "title": "SoundCloud",
+        "home": "https://soundcloud.com/discover",
+        "liked": "https://soundcloud.com/you/likes",
+        "playlists": "https://soundcloud.com/you/sets",
+        "search": "https://soundcloud.com/search?q={q}",
+    },
+}
+
+_SERVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("yandex", re.compile(r"\b(?:яндекс(?:\s+музык[аеуи])?|yandex(?:\s+music)?)\b", re.IGNORECASE)),
+    ("ytmusic", re.compile(r"\b(?:ютуб(?:\s+музык[аеуи])?|ютюб(?:\s+музык[аеуи])?|youtube\s+music|yt\s*music|ytmusic)\b", re.IGNORECASE)),
+    ("spotify", re.compile(r"\b(?:спотифа[йеяю]|spotify)\b", re.IGNORECASE)),
+    ("soundcloud", re.compile(r"\b(?:саундклауд[аеу]?|soundcloud)\b", re.IGNORECASE)),
+    ("vk", re.compile(r"\b(?:вк(?:\s+музык[аеуи])?|вконтакте|vk(?:\s+music)?)\b", re.IGNORECASE)),
+)
+
+_LIKED_PATTERN = re.compile(
+    r"(?:лайкнут\w*|любим\w*|мне\s+нравит\w*|мо[яи]\s+(?:музык\w*|трек\w*|песн\w*|аудио\w*)|избранн\w*|liked\s+(?:songs|tracks|music)|favou?rites?|my\s+(?:music|tracks|songs))",
+    re.IGNORECASE,
+)
+
+_WAVE_PATTERN = re.compile(
+    r"(?:мо[яю]\s+волн\w*|вк\s+микс\w*|vk\s+mix|микс\s+дня|my\s+vibe|\bволн[ауы]\b|\bмикс\b)",
+    re.IGNORECASE,
+)
+
+_PLAYLIST_PREFIX = re.compile(
+    r"^(?:плейлист|плей\s*лист|playlist)\s*[:\-]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _extract_service_from_query(query: str) -> tuple[Optional[str], str]:
+    text = (query or "").strip()
+    if not text:
+        return None, ""
+    for service_id, pattern in _SERVICE_PATTERNS:
+        if pattern.search(text):
+            cleaned = re.sub(r"\b(?:в|на|из|через|in|on|from)\s+" + pattern.pattern, " ", text, flags=re.IGNORECASE)
+            cleaned = pattern.sub(" ", cleaned)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-—:")
+            return service_id, cleaned
+    return None, text
+
+
+def _is_liked_query(query: str) -> bool:
+    return bool(query and _LIKED_PATTERN.search(query))
+
+
+def _is_wave_query(query: str, kind: str) -> bool:
+    return kind == WAVE or bool(query and _WAVE_PATTERN.search(query))
+
+
+def _strip_playlist_prefix(query: str) -> str:
+    stripped = (query or "").strip().strip("\"'«»")
+    if re.fullmatch(r"(?:мой\s+|мои\s+|my\s+)?(?:плейлист|плейлисты|playlist|playlists)", stripped, flags=re.IGNORECASE):
+        return ""
+    if re.match(r"^плейлист\s+дня\b", stripped, flags=re.IGNORECASE):
+        return stripped
+    return _PLAYLIST_PREFIX.sub("", stripped).strip(" \"'«»")
+
+
 #: The music sites worth a session, by the extension's site name. Video sites
 #: (YouTube, Twitch, Netflix) stay with the browser's own media session.
 SITES = {
     "SoundCloud": ("soundcloud", "SoundCloud"),
     "VK": ("vk", "VK Music"),
+    "VK Music": ("vk", "VK Music"),
+    "VKontakte": ("vk", "VK Music"),
+    "vk.com": ("vk", "VK Music"),
+    "vk.ru": ("vk", "VK Music"),
+    "Generic": ("web", "Web Player"),
     "Yandex Music": ("yandex", "Yandex Music"),
     "Spotify": ("spotify", "Spotify"),
     "YouTube Music": ("ytmusic", "YouTube Music"),
@@ -176,7 +279,17 @@ class Player:
 
     @property
     def site(self) -> Optional[tuple[str, str]]:
-        return SITES.get(self.get("name", ""))
+        name = self.get("name", "")
+        if not name:
+            return None
+        found = SITES.get(name)
+        if found is not None:
+            return found
+        low = name.lower()
+        for key, value in SITES.items():
+            if key.lower() == low:
+                return value
+        return None
 
     def liked(self) -> Optional[bool]:
         system = self.get("rating_system", RATING_NONE)
@@ -243,6 +356,7 @@ class _Connection:
         self.socket = socket
         self.players: dict[str, Player] = {}
         self.waiting: dict[str, asyncio.Future] = {}
+        self.scan_waiting: dict[str, asyncio.Future] = {}
         self.events = itertools.count(1)
 
     def key(self, player_id: str) -> str:
@@ -265,6 +379,7 @@ class WebNowPlayingAdapter(Adapter):
         self._status = "disabled"
         self._message = ""
         self._port = DEFAULT_PORT
+        self._last_service = "vk"
 
     # --- lifecycle -------------------------------------------------------------
     async def start(self) -> None:
@@ -284,6 +399,8 @@ class WebNowPlayingAdapter(Adapter):
                 # the player; 1 MiB (the default) closes the socket on a big
                 # one, and the extension reconnects and resends it forever.
                 max_size=2**24,
+                ping_interval=None,
+                ping_timeout=None,
             )
         except OSError as exc:
             self._set_status("error", f"Port {self._port} is taken by another program: {exc.strerror or exc}")
@@ -330,6 +447,9 @@ class WebNowPlayingAdapter(Adapter):
             for waiter in conn.waiting.values():
                 if not waiter.done():
                     waiter.set_result(False)
+            for waiter in conn.scan_waiting.values():
+                if not waiter.done():
+                    waiter.set_result([])
             if not self._connections and self._server is not None:
                 self._status, self._message = "signed_out", NO_BROWSER
             self.ctx.changed()
@@ -339,6 +459,7 @@ class WebNowPlayingAdapter(Adapter):
         if kind in (PLAYER_ADDED, PLAYER_UPDATED):
             player_id, _, data = rest.partition(" ")
             player = conn.players.get(player_id)
+            previous = player.session() if player is not None else None
             if player is None or kind == PLAYER_ADDED:
                 if player is None and len(conn.players) >= MAX_PLAYERS:
                     return
@@ -354,24 +475,44 @@ class WebNowPlayingAdapter(Adapter):
                     player.get("name"),
                     "a music site" if player.site else "not a music site, ignored",
                 )
-            self.ctx.changed()
+            current = player.session()
+            if current is not None and current.service_id in WEB_SERVICES:
+                self._last_service = current.service_id
+            if previous != current and any(
+                session is not None and not self.ctx.covered(session.service_id)
+                for session in (previous, current)
+            ):
+                self.ctx.changed()
         elif kind == PLAYER_REMOVED:
-            if conn.players.pop(rest.strip(), None) is not None:
+            removed = conn.players.pop(rest.strip(), None)
+            session = removed.session() if removed is not None else None
+            if session is not None and not self.ctx.covered(session.service_id):
                 self.ctx.changed()
         elif kind == EVENT_RESULT:
             event_id, _, result = rest.partition(" ")
             waiter = conn.waiting.pop(event_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(result.strip() == "1")
+        elif kind == "SCAN_RESULT":
+            req_id, _, payload_text = rest.partition(" ")
+            waiter = conn.scan_waiting.pop(req_id, None)
+            if waiter is not None and not waiter.done():
+                try:
+                    waiter.set_result(json.loads(payload_text))
+                except json.JSONDecodeError:
+                    waiter.set_result([])
 
     # --- reporting -------------------------------------------------------------
     def services(self) -> list[ServiceState]:
+        ready = self._status == "ready"
         return [
             ServiceState(
                 service_id=SERVICE,
                 name=self.name,
                 status=self._status,
                 message=self._message,
+                can_search=ready,
+                can_play=ready,
             )
         ]
 
@@ -398,6 +539,208 @@ class WebNowPlayingAdapter(Adapter):
                 if player.key == session_key:
                     return conn, player_id, player
         raise MusicError(NOT_FOUND, "That browser tab is no longer playing")
+
+    def supports_service(self, service_id: str) -> bool:
+        return self._status == "ready" and service_id in WEB_SERVICES
+
+    def _resolve_target_service(
+        self,
+        explicit_service: str,
+        query_service: Optional[str],
+        session_key: str,
+        sessions: list[Session],
+    ) -> str:
+        if explicit_service in WEB_SERVICES:
+            return explicit_service
+        if query_service is not None and query_service in WEB_SERVICES:
+            return query_service
+        if session_key:
+            matched = next((s for s in sessions if s.key == session_key), None)
+            if matched and matched.service_id in WEB_SERVICES:
+                return matched.service_id
+        if sessions and sessions[0].service_id in WEB_SERVICES:
+            return sessions[0].service_id
+        preferred = str(self.ctx.settings().get("preferred_service") or "")
+        if preferred in WEB_SERVICES:
+            return preferred
+        return self._last_service if self._last_service in WEB_SERVICES else "vk"
+
+    def _find_tab_for_service(self, service_id: str) -> tuple[Optional[_Connection], Optional[int]]:
+        for conn in self._connections.values():
+            for player_id, player in conn.players.items():
+                session = player.session()
+                if session is not None and session.service_id == service_id:
+                    try:
+                        return conn, int(player_id)
+                    except ValueError:
+                        return conn, None
+        return next(iter(self._connections.values()), None), None
+
+    async def search(self, query: str, kind: str, limit: int) -> list[Item]:
+        if self._status != "ready":
+            return []
+        sessions = self.sessions()
+        query_service, clean_query = _extract_service_from_query(query)
+        target_service = self._resolve_target_service("", query_service, "", sessions)
+        cfg = WEB_SERVICES[target_service]
+        resolved_kind = kind or PLAYLIST
+        conn, tab_id = self._find_tab_for_service(target_service)
+        items: list[Item] = []
+
+        if conn is not None:
+            req_id = str(next(conn.events))
+            loop = asyncio.get_running_loop()
+            waiter: asyncio.Future[list[dict[str, Any]]] = loop.create_future()
+            conn.scan_waiting[req_id] = waiter
+            try:
+                scan_payload = {
+                    "reqId": req_id,
+                    "service": target_service,
+                    "query": clean_query,
+                    "kind": resolved_kind,
+                    "limit": max(1, limit),
+                    "tabId": tab_id,
+                }
+                await conn.socket.send(f"SCAN_PAGE {json.dumps(scan_payload, ensure_ascii=False)}")
+                raw_items = await asyncio.wait_for(waiter, timeout=2.5)
+            except (asyncio.TimeoutError, Exception):
+                conn.scan_waiting.pop(req_id, None)
+                raw_items = []
+
+            for entry in raw_items[: max(1, limit)]:
+                title = str(entry.get("title") or "").strip()
+                if not title:
+                    continue
+                entry_kind = str(entry.get("kind") or resolved_kind)
+                subtitle = str(entry.get("subtitle") or cfg["title"])
+                items.append(
+                    Item(
+                        ref=f"wnp:page:{target_service}:{entry_kind}:{title}",
+                        kind=entry_kind,
+                        title=title,
+                        subtitle=subtitle,
+                        service_id=target_service,
+                    )
+                )
+
+        if not items and (clean_query or query):
+            title = clean_query or query
+            items.append(
+                Item(
+                    ref=f"wnp:page:{target_service}:{resolved_kind}:{title}",
+                    kind=resolved_kind,
+                    title=title,
+                    subtitle=cfg["title"],
+                    service_id=target_service,
+                )
+            )
+        return items[: max(1, limit)]
+
+    async def play(
+        self,
+        ref: str,
+        query: str,
+        kind: str,
+        mode: str,
+        session_key: str,
+        service_id: str = "",
+    ) -> Item:
+        if ref and ref.startswith("wnp:page:") and not query:
+            parts = ref.split(":", 4)
+            if len(parts) == 5:
+                _, _, ref_service, ref_kind, ref_title = parts
+                service_id = service_id or ref_service
+                kind = ref_kind or kind
+                query = ref_title
+
+        sessions = self.sessions()
+        query_service, clean_query = _extract_service_from_query(query)
+        target_service = self._resolve_target_service(service_id, query_service, session_key, sessions)
+        self._last_service = target_service
+
+        if not ref and not clean_query:
+            if any(s.status == "playing" for s in sessions):
+                raise MusicError(
+                    UNAVAILABLE,
+                    "Playback is already active and no query was received. "
+                    "Retry using parameter 'query' (NOT 'track' or 'value'), "
+                    "or call plugin tool web_music_play(query='...').",
+                )
+            matching = [s for s in sessions if s.service_id == target_service] if (service_id or query_service or not session_key) else []
+            if session_key:
+                target = next((s for s in sessions if s.key == session_key), None)
+            else:
+                target = None
+            if target is None:
+                pool = matching or sessions
+                target = next(
+                    (s for s in pool if s.title and s.title.lower() not in {"главная", "vk", "vk music", "music", "яндекс музыка", "youtube music", "spotify", "soundcloud"}),
+                    pool[0] if pool else None,
+                )
+            if target is not None:
+                await self.control(target.key, PLAY, "")
+                return Item(
+                    ref=target.track_ref or target.key,
+                    kind=TRACK,
+                    title=target.title,
+                    subtitle=target.artist,
+                    service_id=target.service_id,
+                )
+
+        conn, existing_tab_id = self._find_tab_for_service(target_service)
+        if conn is None:
+            raise MusicError(NOT_FOUND, "No open browser player tab found.")
+
+        cfg = WEB_SERVICES[target_service]
+        effective_kind = kind or TRACK
+        if _is_liked_query(clean_query):
+            action = "liked"
+            url = cfg["liked"]
+            action_query = ""
+            item_kind = PLAYLIST
+            item_title = f"Liked songs ({cfg['title']})"
+        elif _is_wave_query(clean_query, effective_kind):
+            action = "wave"
+            url = cfg["home"]
+            action_query = clean_query
+            item_kind = WAVE
+            item_title = clean_query or f"Wave ({cfg['title']})"
+        elif effective_kind == PLAYLIST or _PLAYLIST_PREFIX.match(clean_query or ""):
+            action = "playlist"
+            action_query = _strip_playlist_prefix(clean_query)
+            url = cfg["playlists"]
+            item_kind = PLAYLIST
+            item_title = action_query or f"Playlists ({cfg['title']})"
+        elif clean_query:
+            action = "search"
+            action_query = clean_query
+            url = cfg["search"].format(q=quote(clean_query, safe=""))
+            item_kind = effective_kind
+            item_title = clean_query
+        else:
+            action = "open"
+            action_query = ""
+            url = cfg["home"]
+            item_kind = TRACK
+            item_title = cfg["title"]
+
+        payload = {
+            "service": target_service,
+            "action": action,
+            "query": action_query,
+            "kind": item_kind,
+            "url": url,
+            "tabId": existing_tab_id,
+        }
+        log.info("wnp: play_action service=%s action=%s query=%r tab=%s", target_service, action, action_query, existing_tab_id)
+        await conn.socket.send(f"PLAY_ACTION {json.dumps(payload, ensure_ascii=False)}")
+        return Item(
+            ref=f"wnp:{action}:{target_service}",
+            kind=item_kind,
+            title=item_title,
+            subtitle=cfg["title"],
+            service_id=target_service,
+        )
 
     async def control(self, session_key: str, action: str, value: str) -> None:
         if self._server is None:

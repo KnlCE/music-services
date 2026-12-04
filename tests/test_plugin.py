@@ -7,22 +7,30 @@ keyring or binds a port they use.
 
 from astra_plugin_sdk.testing import Harness, fuzz_configs
 
+import pytest
+
 from conftest import ALL_OFF
 from src.model import Session
 from src.plugin import UI_KEYS, MusicServices
+from src.settings import SettingsStore
 
 
-def test_the_plugin_starts_and_answers_a_health_check(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+@pytest.fixture
+def settings_store(tmp_path):
+    return SettingsStore(tmp_path / "settings.json")
+
+
+def test_the_plugin_starts_and_answers_a_health_check(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         healthy, _status = h.health()
         assert healthy
 
 
-def test_no_config_the_daemon_can_deliver_crashes_this_plugin(credentials):
+def test_no_config_the_daemon_can_deliver_crashes_this_plugin(credentials, settings_store):
     # The daemon delivers config it did not author: the user's typing, and an
     # older version of this plugin's own schema. None of it may throw. The
     # switches stay off so a fuzzed payload cannot start a real poll.
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         for payload in fuzz_configs():
             if isinstance(payload, dict):
                 payload = {**payload, **ALL_OFF}
@@ -31,21 +39,20 @@ def test_no_config_the_daemon_can_deliver_crashes_this_plugin(credentials):
         assert healthy
 
 
-def test_it_declares_its_settings_block(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+def test_it_declares_its_settings_block(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         [panel] = h.ui_contributions()
-        assert panel.slot == "settings.custom"
+        assert panel.slot == "page.custom"
+        assert panel.id == "settings"
         assert panel.url == "settings.html"
         assert panel.label == "$settings.title"
-        # A section of Settings: Astra sizes the frame to the page (0) and marks
-        # the section rail with this icon.
         assert panel.height == 0
         assert panel.transparent
         assert panel.icon_svg.startswith("<svg")
 
 
-def test_with_everything_off_it_reports_nothing_and_refuses_politely(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+def test_with_everything_off_it_reports_nothing_and_refuses_politely(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         snapshot = h.music_snapshot()
         assert list(snapshot.sessions) == []
 
@@ -63,13 +70,13 @@ def test_with_everything_off_it_reports_nothing_and_refuses_politely(credentials
         assert answer.error_code == "not_configured"
 
 
-def test_a_malformed_item_reference_is_a_refusal_not_a_crash(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+def test_a_malformed_item_reference_is_a_refusal_not_a_crash(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         assert h.music_play(item_ref="not-a-reference").error_code == "not_found"
 
 
-def test_the_settings_page_is_handed_every_string_in_astras_language(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF).with_language("ru") as h:
+def test_the_settings_page_is_handed_every_string_in_astras_language(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF).with_language("ru") as h:
         status = h.ui_call("services_status").json
         assert set(status["strings"]) == set(UI_KEYS)
         # Every key resolves: a missing one comes back as the key itself.
@@ -80,8 +87,8 @@ def test_the_settings_page_is_handed_every_string_in_astras_language(credentials
         assert all(s["status"] == "disabled" and not s["enabled"] for s in status["services"])
 
 
-def test_a_service_that_is_off_cannot_be_connected(credentials):
-    with Harness(MusicServices(credentials)).with_config(ALL_OFF) as h:
+def test_a_service_that_is_off_cannot_be_connected(credentials, settings_store):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         # `{"ok": False, "error": …}` reaches the page as a failed call, whose
         # message the page shows.
         answer = h.ui_call("service_connect", service="yandex")
@@ -89,9 +96,9 @@ def test_a_service_that_is_off_cannot_be_connected(credentials):
         assert "turned off" in answer.error
 
 
-def test_the_settings_page_opens_only_named_pages(credentials, monkeypatch):
+def test_the_settings_page_opens_only_named_pages(credentials, settings_store, monkeypatch):
     opened = []
-    plugin = MusicServices(credentials)
+    plugin = MusicServices(credentials, settings_store)
     monkeypatch.setattr(plugin, "_open_url", opened.append)
     with Harness(plugin).with_config(ALL_OFF) as h:
         assert h.ui_call("open_link", target="https://evil.example").json == {"ok": False}
@@ -101,10 +108,10 @@ def test_the_settings_page_opens_only_named_pages(credentials, monkeypatch):
     assert opened == ["https://developer.spotify.com/dashboard"]
 
 
-def test_play_names_a_session_astra_knows_or_none(credentials):
+def test_play_names_a_session_astra_knows_or_none(credentials, settings_store):
     """The daemon turns the answer's session key into a session id; a key no
     snapshot carried would name a session that does not exist."""
-    plugin = MusicServices(credentials)
+    plugin = MusicServices(credentials, settings_store)
     adapter = plugin.registry.adapter("ytmusic")
 
     async def play(ref, query, kind, mode, session_key):
@@ -124,8 +131,8 @@ def test_play_names_a_session_astra_knows_or_none(credentials):
         assert h.music_play(item_ref="ytmusic:track:abc").session_key == ""
 
 
-def test_a_settings_change_restarts_only_the_adapter_that_reads_it(credentials):
-    plugin = MusicServices(credentials)
+def test_a_settings_change_restarts_only_the_adapter_that_reads_it(credentials, settings_store):
+    plugin = MusicServices(credentials, settings_store)
     starts: list[str] = []
     for adapter in plugin.registry.adapters():
         async def start(adapter_id=adapter.adapter_id):
@@ -147,3 +154,73 @@ def test_a_settings_change_restarts_only_the_adapter_that_reads_it(credentials):
         h.set_config({**config, "preferred_service": "spotify", "wnp_port": 7000, "ytmusic_enabled": False})
         assert starts == []
         assert not plugin.registry.is_enabled("ytmusic")
+
+
+def test_settings_fall_back_to_valid_astra_config_until_saved(credentials, settings_store):
+    legacy = {**ALL_OFF, "spotify_client_id": "  app-id  ", "preferred_service": "spotify", "pear_port": True}
+    with Harness(MusicServices(credentials, settings_store)).with_config(legacy) as h:
+        initial = h.ui_call("settings.get").json
+        assert initial["settings"]["spotify_client_id"] == "app-id"
+        assert initial["settings"]["pear_port"] == 26538
+        assert initial["strings"]["config.preferred_service.title"] != "config.preferred_service.title"
+        assert not settings_store.path.exists()
+        saved = h.ui_call("settings.save", settings={"preferred_service": "yandex"}).json["settings"]
+        assert saved == {**initial["settings"], "preferred_service": "yandex"}
+        h.set_config({**legacy, "preferred_service": "auto"})
+        assert h.ui_call("settings.get").json["settings"] == saved
+
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
+        assert h.ui_call("settings.get").json["settings"] == saved
+
+
+@pytest.mark.parametrize(("patch", "errors"), [
+    ([], {"_form": "invalidPayload"}),
+    ({"access_token": "secret"}, {"_form": "unknownField"}),
+    ({"pear_port": 1000, "ytmd_port": True, "wnp_port": 65536},
+     {"pear_port": "invalidPort", "ytmd_port": "invalidPort", "wnp_port": "invalidPort"}),
+    ({"spotify_enabled": 1, "preferred_service": "wnp", "spotify_client_id": None},
+     {"spotify_enabled": "invalidBoolean", "preferred_service": "invalidService", "spotify_client_id": "invalidClientId"}),
+])
+def test_invalid_settings_are_not_saved_or_applied(credentials, settings_store, patch, errors):
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
+        before = h.ui_call("settings.get").json["settings"]
+        answer = h.ui_call("settings.save", settings=patch).json
+        assert answer == {"errors": {field: f"ui.settings.{key}" for field, key in errors.items()}}
+        assert not settings_store.path.exists()
+        assert h.ui_call("settings.get").json["settings"] == before
+
+
+def test_settings_storage_failure_leaves_effective_settings_unchanged(credentials, settings_store):
+    settings_store.path.mkdir()
+    with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
+        before = h.ui_call("settings.get").json["settings"]
+        assert h.ui_call("settings.save", settings={"wnp_port": 7000}).json == {
+            "errors": {"_form": "ui.settings.saveFailed"},
+        }
+        assert h.ui_call("settings.get").json["settings"] == before
+
+
+def test_settings_save_applies_only_affected_adapters(credentials, settings_store):
+    plugin = MusicServices(credentials, settings_store)
+    events = []
+    for adapter in plugin.registry.adapters():
+        async def start(adapter=adapter):
+            events.append(("start", adapter.adapter_id, adapter.ctx.settings()["wnp_port"]))
+
+        async def stop(adapter=adapter):
+            events.append(("stop", adapter.adapter_id))
+
+        adapter.start, adapter.stop = start, stop
+
+    with Harness(plugin).with_config({**ALL_OFF, "web_players_enabled": True, "spotify_enabled": True}) as h:
+        events.clear()
+        h.ui_call("settings.save", settings={"preferred_service": "spotify"})
+        assert events == []
+        h.ui_call("settings.save", settings={"wnp_port": 7000})
+        assert events == [("stop", "wnp"), ("start", "wnp", 7000)]
+        events.clear()
+        h.ui_call("settings.save", settings={"wnp_port": 8000, "web_players_enabled": False})
+        assert events == [("stop", "wnp")]
+        events.clear()
+        h.ui_call("settings.save", settings={"web_players_enabled": True})
+        assert events == [("start", "wnp", 8000)]

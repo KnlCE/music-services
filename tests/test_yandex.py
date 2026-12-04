@@ -195,3 +195,122 @@ def test_a_refused_remote_control_says_why_until_a_state_arrives(monkeypatch):
 
     a._on_state(state())
     assert a.services()[0].status == "ready"
+
+
+def test_refresh_at_startup_and_after_rejection(monkeypatch, tmp_path):
+    import time
+
+    from yandex_music.exceptions import UnauthorizedError
+
+    from src.credentials import Credentials
+
+    attempts, players, exchanges = [], [], []
+
+    class Client:
+        def __init__(self, token):
+            self.token = token
+
+        async def init(self):
+            attempts.append(self.token)
+            if self.token == "rejected":
+                raise UnauthorizedError("Unauthorized")
+            return self
+
+        async def users_likes_tracks(self):
+            if self.token == "runtime":
+                raise UnauthorizedError("Unauthorized")
+            return None
+
+    class Ynison:
+        def __init__(self, token, **kwargs):
+            players.append(token)
+
+        def on_state(self, callback):
+            pass
+
+        def on_error(self, callback):
+            pass
+
+        async def connect(self):
+            await asyncio.Event().wait()
+
+        async def disconnect(self):
+            pass
+
+    async def exchange(token):
+        exchanges.append(token)
+        return {"access_token": "new", "refresh_token": "rotated", "expires_in": 3600}
+
+    monkeypatch.setattr("yandex_music.ClientAsync", Client)
+    monkeypatch.setattr("yandex_music.ynison.YnisonClientAsync", Ynison)
+    monkeypatch.setattr("src.services.yandex._exchange_refresh_token", exchange)
+
+    async def run():
+        for token, expiry, expected, expected_players in (
+            ("old", -1, ["new"], ["new"]),
+            ("rejected", 3600, ["rejected", "new"], ["new"]),
+            ("runtime", 3600, ["runtime", "new"], ["runtime", "new"]),
+        ):
+            attempts.clear()
+            players.clear()
+            exchanges.clear()
+            a = adapter()
+            from dataclasses import replace
+
+            a.ctx = replace(a.ctx, credentials=Credentials(tmp_path, use_keyring=False))
+            a.ctx.credentials.set("yandex", {
+                "access_token": token, "refresh_token": "original", "expires_at": time.time() + expiry,
+            })
+            try:
+                await a.start()
+                async with asyncio.timeout(2):
+                    while players != expected_players:
+                        await asyncio.sleep(0)
+                assert a.services()[0].status == "ready"
+                assert a._client.token == "new"
+                assert attempts == expected and exchanges == ["original"]
+                saved = a.ctx.credentials.get("yandex")
+                assert saved["access_token"] == "new" and saved["refresh_token"] == "rotated"
+                assert saved["expires_at"] > time.time() + 3500
+            finally:
+                await a.stop()
+
+    asyncio.run(run())
+
+
+def test_oauth_refresh_uses_the_device_flow_app_identity(monkeypatch):
+    import pytest
+    from yandex_music._client_async import device_auth
+
+    from src.services.yandex import _exchange_refresh_token, _RefreshRejected
+
+    class Response:
+        status = 200
+
+        async def json(self):
+            if self.status == 400:
+                return {"error": "invalid_grant"}
+            return {"access_token": "new", "expires_in": 3600}
+
+    class Request:
+        async def __aenter__(self):
+            return Response()
+
+        async def __aexit__(self, *args):
+            pass
+
+    def request(method, url, *, data, timeout, allow_redirects):
+        assert not allow_redirects
+        assert method == "POST" and url == device_auth._OAUTH_BASE_URL + "/token"
+        assert data == {
+            "grant_type": "refresh_token", "refresh_token": "original",
+            "client_id": device_auth._DEFAULT_CLIENT_ID, "client_secret": device_auth._DEFAULT_CLIENT_SECRET,
+        }
+        assert timeout.total > 0
+        return Request()
+
+    monkeypatch.setattr("aiohttp.request", request)
+    assert asyncio.run(_exchange_refresh_token("original"))["access_token"] == "new"
+    Response.status = 400
+    with pytest.raises(_RefreshRejected):
+        asyncio.run(_exchange_refresh_token("original"))

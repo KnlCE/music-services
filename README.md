@@ -19,8 +19,8 @@ reached only through the web player.
 
 ## Setting it up
 
-Open **Settings → Music services** in Astra. Each service has a Connect button
-and a short "How to connect":
+Open the **Music services** tab in Astra. The page follows Astra’s interface
+language and brings connection instructions and settings together.
 
 - **Yandex Music** — press Connect, enter the code on the Yandex page.
 - **Spotify** — create an app at developer.spotify.com, add the Redirect URI

@@ -28,6 +28,8 @@ import secrets as _secrets
 import socket
 import time
 import urllib.parse
+from collections import OrderedDict
+from dataclasses import replace
 from typing import Any, Optional
 
 import httpx
@@ -94,6 +96,9 @@ APP_HINTS = ["spotify", "spotify.exe", "spotifyab.spotifymusic_zpdnekdrzrea0!spo
 POLL_PLAYING = 1.5
 POLL_PAUSED = 4.0
 POLL_IDLE = 10.0
+POSITION_DRIFT = 1.0
+LIKED_TTL = 30.0
+LIKED_CACHE_SIZE = 256
 #: How often a refused sign-in is tried again (a lapsed Premium comes back).
 AUTH_RETRY = 60.0
 LOGIN_TIMEOUT = 300.0
@@ -130,7 +135,8 @@ class SpotifyAdapter(Adapter):
         self._tasks: set[asyncio.Task] = set()
         self._player: Optional[dict] = None
         self._player_at = time.monotonic()
-        self._liked: dict[str, bool] = {}
+        self._liked: OrderedDict[str, tuple[bool, float]] = OrderedDict()
+        self._reported_session: Optional[Session] = None
         self._status = "signed_out"
         self._message = ""
         self._login: dict[str, Any] = {}
@@ -171,6 +177,8 @@ class SpotifyAdapter(Adapter):
             await self._http.aclose()
         self._http = None
         self._player = None
+        self._reported_session = None
+        self._liked = OrderedDict()
         self._login = {}
         self.ctx.changed()
 
@@ -180,9 +188,10 @@ class SpotifyAdapter(Adapter):
         task.add_done_callback(self._tasks.discard)
 
     def _set_status(self, status: str, message: str) -> None:
-        self._status = status
-        self._message = message
-        self.ctx.changed()
+        if (status, message) != (self._status, self._message):
+            self._status = status
+            self._message = message
+            self.ctx.changed()
 
     # --- HTTP ------------------------------------------------------------------------
     async def _token(self) -> str:
@@ -291,22 +300,26 @@ class SpotifyAdapter(Adapter):
             delay = POLL_IDLE
             try:
                 player = await self._api("GET", "/me/player", params={"additional_types": "track,episode"})
-                self._player = player
-                self._player_at = time.monotonic()
+                read_at = time.monotonic()
                 if player and player.get("item"):
                     delay = POLL_PLAYING if player.get("is_playing") else POLL_PAUSED
                     await self._check_liked(player["item"])
+                self._player = player
+                self._player_at = read_at
                 if self._status != "ready":
+                    self._reported_session = next(iter(self.sessions()), None)
                     self._set_status("ready", "")
-                self.ctx.changed()
+                else:
+                    self._publish_session_change()
             except MusicError as exc:
                 if exc.code == AUTH:
                     # A dead sign-in must not leave its last track "playing".
-                    if self._player is not None:
-                        self._player = None
-                        self.ctx.changed()
+                    self._player = None
                     if self._status != "error":
+                        self._reported_session = None
                         self._set_status("error", exc.message)
+                    else:
+                        self._publish_session_change()
                     delay = AUTH_RETRY
                 else:
                     delay = max(POLL_IDLE, exc.retry_after)
@@ -327,16 +340,50 @@ class SpotifyAdapter(Adapter):
 
         self._spawn(later())
 
+    def _remember_liked(self, uri: str, liked: bool) -> None:
+        self._liked[uri] = (liked, time.monotonic() + LIKED_TTL)
+        self._liked.move_to_end(uri)
+        if len(self._liked) > LIKED_CACHE_SIZE:
+            self._liked.popitem(last=False)
+
+    def _cached_liked(self, uri: str) -> Optional[bool]:
+        entry = self._liked.get(uri)
+        return entry[0] if entry and time.monotonic() < entry[1] else None
+
     async def _check_liked(self, item: dict) -> None:
         uri = item.get("uri", "")
-        if not uri.startswith("spotify:track:") or uri in self._liked:
+        if not uri.startswith("spotify:track:"):
+            return
+        cache = self._liked
+        entry = cache.get(uri)
+        if entry and time.monotonic() < entry[1]:
+            cache.move_to_end(uri)
             return
         try:
             answer = await self._api("GET", "/me/library/contains", params={"uris": uri})
-            if isinstance(answer, list) and answer:
-                self._liked[uri] = bool(answer[0])
+            # A successful like/unlike or a new sign-in supersedes this read.
+            if cache is self._liked and cache.get(uri) is entry:
+                if isinstance(answer, list) and answer and isinstance(answer[0], bool):
+                    self._remember_liked(uri, answer[0])
         except MusicError as exc:
             log.info("spotify liked check: %s", exc.message)
+
+    def _publish_session_change(self) -> None:
+        old = self._reported_session
+        new = next(iter(self.sessions()), None)
+        if old is not None and new is not None:
+            if replace(old, position=new.position, position_at=new.position_at) == new:
+                expected = old.position
+                if old.status == "playing":
+                    expected += max(0.0, new.position_at - old.position_at)
+                    if old.duration > 0:
+                        expected = min(expected, old.duration)
+                if abs(expected - new.position) <= POSITION_DRIFT:
+                    return
+        elif old is new:
+            return
+        self._reported_session = new
+        self.ctx.changed()
 
     # --- reporting -----------------------------------------------------------------
     def services(self) -> list[ServiceState]:
@@ -390,7 +437,7 @@ class SpotifyAdapter(Adapter):
                 position_at=self._player_at,
                 track_ref=uri if is_track else "",
                 track_url=(item.get("external_urls") or {}).get("spotify", ""),
-                liked=self._liked.get(uri) if is_track else None,
+                liked=self._cached_liked(uri) if is_track else None,
                 shuffle=bool(player.get("shuffle_state")),
                 repeat={"track": "track", "context": "context"}.get(player.get("repeat_state"), "off"),
                 volume=int(device.get("volume_percent", -1) if device.get("volume_percent") is not None else -1),
@@ -405,9 +452,11 @@ class SpotifyAdapter(Adapter):
             uri = item.get("uri", "")
             if not uri.startswith("spotify:track:"):
                 raise MusicError(NOT_SUPPORTED, "Only a track can be liked")
+            cache = self._liked
             await self._api("PUT" if action == LIKE else "DELETE", "/me/library", params={"uris": uri})
-            self._liked[uri] = action == LIKE
-            self.ctx.changed()
+            if cache is self._liked:
+                self._remember_liked(uri, action == LIKE)
+                self._publish_session_change()
             return
         try:
             if action == PLAY:
@@ -482,7 +531,7 @@ class SpotifyAdapter(Adapter):
             album=(obj.get("album") or {}).get("name", ""),
             artwork_url=images[0]["url"] if images else "",
             duration=(obj.get("duration_ms") or 0) / 1000.0,
-            liked=self._liked.get(uri),
+            liked=self._cached_liked(uri),
             service_id=SERVICE,
         )
 
@@ -620,6 +669,7 @@ class SpotifyAdapter(Adapter):
                 return
             self._tokens = {"client_id": client_id}
             self._store(response.json())
+            self._liked = OrderedDict()
             self._set_status("ready", "")
             self._tasks.discard(asyncio.current_task())
             if not any(not t.done() for t in self._tasks):
@@ -635,5 +685,4 @@ class SpotifyAdapter(Adapter):
         self.ctx.credentials.delete(SERVICE)
         self._tokens = {}
         await self.stop()
-        self._liked.clear()
         self._set_status("signed_out", NOT_SIGNED_IN)

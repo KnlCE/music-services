@@ -2,12 +2,14 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from src.model import MusicError
 from src.services.base import Context
+from src.services import spotify
 from src.services.spotify import SpotifyAdapter
 
 PLAYER = {
@@ -58,7 +60,7 @@ def run(coro):
 def test_the_web_player_is_a_browser_session_on_this_computer():
     adapter = adapter_with(FakeSpotify())
     adapter._player = PLAYER
-    adapter._liked["spotify:track:t1"] = True
+    adapter._remember_liked("spotify:track:t1", True)
     [session] = adapter.sessions()
     assert session.this_device and session.shared_app_hints and not session.exclusive_app_hints
     assert (session.title, session.artist, session.album) == ("Song", "A, B", "Record")
@@ -72,7 +74,100 @@ def test_like_saves_to_the_library():
     adapter._player = PLAYER
     run(adapter.control("spotify", "like", ""))
     assert fake.calls == [("PUT", "/me/library", {"uris": "spotify:track:t1"})]
-    assert adapter._liked["spotify:track:t1"] is True
+    assert adapter.sessions()[0].liked is True
+    run(adapter.control("spotify", "unlike", ""))
+    assert fake.calls[-1] == ("DELETE", "/me/library", {"uris": "spotify:track:t1"})
+    assert adapter.sessions()[0].liked is False
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(spotify, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
+    return clock
+
+
+def test_liked_cache_expires_and_retries_failed_refresh(clock):
+    answers = iter([httpx.Response(200, json=[False]), httpx.Response(503), httpx.Response(200, json=[True])])
+    fake = FakeSpotify({("GET", "/me/library/contains"): lambda: next(answers)})
+    adapter = adapter_with(fake)
+    adapter._player = PLAYER
+
+    async def check():
+        async with adapter._http:
+            await adapter._check_liked(PLAYER["item"])
+            await adapter._check_liked(PLAYER["item"])
+            assert len(fake.calls) == 1
+            assert adapter.sessions()[0].liked is False
+            clock.now += spotify.LIKED_TTL
+            await adapter._check_liked(PLAYER["item"])
+            assert adapter.sessions()[0].liked is None
+            assert adapter._item(PLAYER["item"]).liked is None
+            await adapter._check_liked(PLAYER["item"])
+            assert adapter.sessions()[0].liked is True
+            assert len(fake.calls) == 3
+
+    run(check())
+
+
+def test_liked_cache_evicts_oldest_entry(monkeypatch):
+    monkeypatch.setattr(spotify, "LIKED_CACHE_SIZE", 2)
+    fake = FakeSpotify({("GET", "/me/library/contains"): lambda: httpx.Response(200, json=[True])})
+    adapter = adapter_with(fake)
+
+    async def check():
+        async with adapter._http:
+            for track in ("t1", "t2", "t1", "t3", "t2"):
+                await adapter._check_liked({"uri": f"spotify:track:{track}"})
+                assert len(adapter._liked) <= 2
+
+    run(check())
+    assert [params["uris"] for _, _, params in fake.calls] == [
+        "spotify:track:t1", "spotify:track:t2", "spotify:track:t3", "spotify:track:t2",
+    ]
+
+
+def test_poll_publishes_changes_but_not_normal_progress(clock, monkeypatch):
+    adapter = adapter_with(FakeSpotify())
+    published = []
+    adapter.ctx.changed = lambda: published.append(adapter.sessions())
+    for name in ("POLL_PLAYING", "POLL_PAUSED", "POLL_IDLE", "AUTH_RETRY"):
+        monkeypatch.setattr(spotify, name, 0)
+    ticks = iter([
+        (0, PLAYER),
+        (2, {**PLAYER, "progress_ms": 63000}),
+        (4, {**PLAYER, "progress_ms": 64000}),  # 1s drift is tolerated
+        (6, {**PLAYER, "progress_ms": 65500}),  # cumulative drift crosses threshold
+        (8, {**PLAYER, "progress_ms": 120000}),  # seek
+        (10, {**PLAYER, "progress_ms": 122000, "is_playing": False}),
+        (12, {**PLAYER, "progress_ms": 122000, "is_playing": False}),
+        (32, {**PLAYER, "progress_ms": 122000, "is_playing": False}),  # external unlike
+        (34, None),
+        (36, None),
+    ])
+
+    async def api(method, path, **kwargs):
+        if path == "/me/library/contains":
+            return [clock.now < 130]
+        tick = next(ticks, None)
+        if tick is None:
+            raise asyncio.CancelledError
+        elapsed, player = tick
+        clock.now = 100 + elapsed
+        return player
+
+    monkeypatch.setattr(adapter, "_api", api)
+
+    async def poll():
+        async with adapter._http:
+            with pytest.raises(asyncio.CancelledError):
+                await adapter._poll_loop()
+
+    run(poll())
+    assert [(s[0].status, s[0].position, s[0].liked) if s else None for s in published] == [
+        ("playing", 61, True), ("playing", 65.5, True), ("playing", 120, True),
+        ("paused", 122, True), ("paused", 122, False), None,
+    ]
 
 
 def test_premium_and_no_device_are_refusals_astra_can_say():

@@ -341,6 +341,15 @@ class YouTubeMusicAdapter(Adapter):
                 pass
             self._pear_extras = extras
             self._extras_read = time.monotonic()
+        volume = -1
+        try:
+            state = await self._pear.get("/volume")
+            level = state.get("state") if isinstance(state, dict) else None
+            if type(level) in (int, float) and 0 <= level <= 100:
+                volume = int(level)
+        except (httpx.HTTPError, MusicError, ValueError):
+            # Older API servers may not expose volume; still publish the song.
+            pass
         liked = extras.get("liked")
         image = song.get("imageSrc") or ""
         return True, Session(
@@ -360,6 +369,7 @@ class YouTubeMusicAdapter(Adapter):
             track_url=f"https://music.youtube.com/watch?v={video_id}" if video_id else "",
             liked=liked,
             shuffle=bool(extras.get("shuffle")),
+            volume=volume,
             repeat=extras.get("repeat", "off"),
             controls={PLAY, PAUSE, NEXT, PREVIOUS, SEEK, LIKE, UNLIKE, SHUFFLE, REPEAT, VOLUME, QUEUE, PLAY_INTO},
         )
@@ -367,17 +377,21 @@ class YouTubeMusicAdapter(Adapter):
     async def _read_ytmd(self) -> tuple[bool, Optional[Session]]:
         """``(answered, session)`` from YouTube Music Desktop App's Companion Server."""
         if self._ytmd is None or not self._ytmd.token:
+            self._queue_cache = []
             return False, None
         try:
             state = await self._ytmd.state()
         except (httpx.HTTPError, MusicError):
+            self._queue_cache = []
             return False, None
         video = state.get("video") or {}
         player = state.get("player") or {}
         if not video.get("id"):
+            self._queue_cache = []
             return True, None
         queue = player.get("queue") or {}
-        self._queue_cache = list(queue.get("items") or [])
+        # playQueueIndex addresses the normal queue followed by autoplay items.
+        self._queue_cache = [*(queue.get("items") or []), *(queue.get("automixItems") or [])]
         track_state = player.get("trackState")
         return True, Session(
             key=f"{SERVICE}.ytmd",
@@ -546,8 +560,9 @@ class YouTubeMusicAdapter(Adapter):
 
     @staticmethod
     def _window(items: list[Item], current: int, limit: int) -> tuple[list[Item], int]:
-        start = max(0, current - 2) if current >= 0 else 0
-        window = items[start : start + max(1, limit)]
+        size = max(1, limit)
+        start = max(0, current - min(2, size - 1))
+        window = items[start : start + size]
         return window, (current - start) if current >= 0 else -1
 
     def _searcher(self):
@@ -654,7 +669,8 @@ class YouTubeMusicAdapter(Adapter):
             ids, current = await self._pear_queue(pear)
             if len(ids) <= len(before):
                 continue
-            want = len(ids) - 1 if at_end else current + 1
+            # Pear appends even for INSERT_AFTER_CURRENT_VIDEO if none is selected.
+            want = len(ids) - 1 if at_end or current < 0 else current + 1
             if 0 <= want < len(ids) and ids[want] == video_id:
                 return want
         raise MusicError(UNAVAILABLE, "Pear Desktop did not add the track in time")

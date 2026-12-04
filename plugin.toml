@@ -5,7 +5,7 @@ min_astra_version = "0.2.7"
 id = "music-services"
 name = "Music Services"
 version = "0.1.0"
-description = "Yandex Music, Spotify, YouTube Music, SoundCloud and VK in Astra's music player: like in the service, the queue, search and play by voice."
+description = "Yandex Music, Spotify, YouTube Music, SoundCloud and VK in Astra's music player: play track, playlist, mix, genre, favorites, like and search by voice (включи трек, песню, плейлист, новинки, микс, лайк)."
 author = "KNICE"
 license = "MIT"
 
@@ -20,6 +20,7 @@ runtimes = ["python"]
 [capabilities]
 music_provider = true
 ui_contributions = true
+tools = true
 
 # Nothing: the settings page asks this plugin over `callBackend`, and the
 # plugin calls no host RPC beyond the ones every plugin may.

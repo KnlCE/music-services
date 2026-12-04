@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 
 import httpx
 
 from src.model import Session
 from src.services.base import Context
-from src.services.ytmusic import YouTubeMusicAdapter, _differs, _Pear
+from src.services.ytmusic import YouTubeMusicAdapter, _differs, _Pear, _Ytmd
 
 SONG = {
     "title": "Song",
@@ -68,7 +69,7 @@ class FakePear:
             if job[0] < 0:
                 self.pending.remove(job)
                 _, video_id, position = job
-                if position == "INSERT_AT_END":
+                if position == "INSERT_AT_END" or self.selected < 0:
                     self.queue.append(video_id)
                 else:
                     self.queue.insert(self.selected + 1, video_id)
@@ -116,7 +117,7 @@ class FakePear:
         return httpx.Response(204)
 
 
-def adapter_with(pear: FakePear, token: str = "") -> YouTubeMusicAdapter:
+def adapter_with(pear: Callable[[httpx.Request], httpx.Response], token: str = "") -> YouTubeMusicAdapter:
     ctx = Context(credentials=None, settings=lambda: {}, changed=lambda: None, open_url=lambda _u: None)
     adapter = YouTubeMusicAdapter(ctx)
     client = httpx.AsyncClient(transport=httpx.MockTransport(pear))
@@ -135,6 +136,7 @@ def test_the_playing_song_becomes_a_session():
     assert session.key == "ytmusic.pear" and session.service_id == "ytmusic"
     assert (session.title, session.artist, session.album) == ("Song", "Band", "Record")
     assert session.status == "playing"
+    assert session.volume == -1  # API without GET /volume still publishes a session.
     assert session.liked is True and session.repeat == "track" and session.shuffle
     assert session.track_ref == "ytmusic:track:abc123"
     assert "com.github.th-ch.youtube-music" in session.exclusive_app_hints
@@ -251,3 +253,63 @@ def test_a_moving_position_alone_is_not_a_new_snapshot():
     b.liked = True
     assert _differs(a, b)
     assert _differs(None, b) and not _differs(None, None)
+
+
+def test_pear_reports_volume_and_keeps_the_write_contract():
+    pear = FakePear()
+
+    def respond(request):
+        if request.method == "GET" and request.url.path == "/api/v1/volume":
+            return httpx.Response(200, json={"state": 37, "isMuted": False})
+        return pear(request)
+
+    adapter = adapter_with(respond)
+    _, session = run(adapter._read_pear())
+    assert session is not None and session.volume == 37
+    run(adapter.control("ytmusic.pear", "volume", "105"))
+    assert pear.posts == [("POST", "/volume", {"volume": 100})]
+
+
+def test_pear_play_now_with_no_selection_jumps_to_the_appended_track():
+    pear = FakePear(lag=0)
+    pear.selected = -1
+    adapter = adapter_with(pear)
+    run(adapter.play("ytmusic:track:new1", "", "", "now", "ytmusic.pear"))
+    assert pear.queue[pear.selected] == "new1"
+
+
+def test_small_queue_window_includes_the_current_track():
+    adapter = adapter_with(FakePear())
+    items, current = run(adapter.queue("ytmusic.pear", 1))
+    assert [item.title for item in items] == ["Song"]
+    assert current == 0
+
+
+def test_ytmd_lists_automix_with_playable_indices_and_clears_an_idle_queue():
+    state = {"video": {"id": "abc123"}, "player": {"queue": {
+        "items": [{"title": "Song", "selected": True}],
+        "automixItems": [{"title": "Autoplay"}],
+    }}}
+    sent = []
+
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=state)
+        sent.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    async def scenario():
+        adapter = adapter_with(FakePear())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            adapter._ytmd = _Ytmd(client, 9863, "token")
+            await adapter._read_ytmd()
+            items, current = await adapter.queue("ytmusic.ytmd", 10)
+            assert [item.title for item in items] == ["Song", "Autoplay"]
+            assert current == 0
+            await adapter.play(items[1].ref, "", "", "now", "ytmusic.ytmd")
+            assert sent == [{"command": "playQueueIndex", "data": 1}]
+            state.clear()
+            assert await adapter._read_ytmd() == (True, None)
+            assert await adapter.queue("ytmusic.ytmd", 10) == ([], -1)
+
+    run(scenario())

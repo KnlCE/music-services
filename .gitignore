@@ -1,5 +1,7 @@
 # Build artifacts
 *.astraplugin
+*.egg-info/
+.pytest_cache/
 
 __pycache__/
 *.pyc
@@ -8,6 +10,6 @@ requirements.lock
 
 frontend/node_modules/
 ui/app.js
-ui/App.js.pytest_cache/
+ui/App.js
 .ruff_cache/
 test-results.xml

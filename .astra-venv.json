@@ -1,0 +1,7 @@
+{
+  "phase": "ready",
+  "requirements": "requirements.lock",
+  "requirements_sha256": "f912a624e369109773f02fe8b21294a29522d11b2b77769a15eac2b69df4b603",
+  "python": "3.14",
+  "installer": "uv"
+}

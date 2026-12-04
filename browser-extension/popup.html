@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Astra Music Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 280px;
+      background: #141417;
+      color: #f2f2f5;
+      font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 15px;
+    }
+    .status {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .ok { background: #1e3a2c; color: #7ee2b8; }
+    .off { background: #3a2424; color: #f59b9b; }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 8px 0 12px;
+    }
+    .item {
+      padding: 8px;
+      border-radius: 8px;
+      background: #1f1f24;
+    }
+    .site { font-weight: 600; }
+    .track { color: #a7a7b3; font-size: 12px; }
+    button {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #353540;
+      border-radius: 8px;
+      background: #23232a;
+      color: #f2f2f5;
+      cursor: pointer;
+      font: inherit;
+    }
+    button:hover { background: #2c2c35; }
+  </style>
+</head>
+<body>
+  <h1>Astra Music Bridge</h1>
+  <div id="status" class="status off">Подключение…</div>
+  <div id="list" class="list"></div>
+  <button id="reconnect" type="button">Переподключить</button>
+  <script src="popup.js"></script>
+</body>
+</html>

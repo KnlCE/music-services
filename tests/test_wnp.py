@@ -209,3 +209,130 @@ def test_a_taken_port_is_said_not_raised(credentials, free_port):
             assert str(free_port) in wnp["message"]
         finally:
             h.stop()
+
+
+def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port):
+    import json
+
+    h = _started(credentials, free_port)
+    try:
+
+        async def browser():
+            async with connect(
+                f"ws://127.0.0.1:{free_port}", origin="chrome-extension://abcdefghijklmnop"
+            ) as ws:
+                await ws.recv()
+
+                await asyncio.to_thread(
+                    _wait_for, lambda: any(s.service_id == "wnp" and s.status == "ready" for s in h.music_snapshot().services)
+                )
+
+                # 1. Play liked songs on Yandex Music via service_id
+                task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, query="лайкнутые песни", service_id="yandex")
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                assert msg.startswith("PLAY_ACTION ")
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "yandex"
+                assert payload["action"] == "liked"
+                assert payload["url"] == "https://music.yandex.ru/collection"
+                assert (await task).error_code == ""
+
+                # 2. Play a specific playlist on Spotify mentioned in query
+                task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, query="плейлист Фонк в Спотифае", kind="playlist")
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "spotify"
+                assert payload["action"] == "playlist"
+                assert payload["query"] == "Фонк"
+                assert payload["url"] == "https://open.spotify.com/collection/playlists"
+                assert (await task).error_code == ""
+
+                # 3. Play a track on YouTube Music by service_id
+                task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, query="Daft Punk Instant Crush", service_id="ytmusic")
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "ytmusic"
+                assert payload["action"] == "search"
+                assert payload["query"] == "Daft Punk Instant Crush"
+                assert "music.youtube.com/search?q=" in payload["url"]
+                assert (await task).error_code == ""
+
+                # 4. Play SoundCloud by service name in query
+                task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, query="включи саундклауд")
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "soundcloud"
+                assert (await task).error_code == ""
+
+                # 5. Play VK Mix (wave)
+                task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, query="VK Микс", service_id="vk")
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "vk"
+                assert payload["action"] == "wave"
+                assert (await task).error_code == ""
+
+                # 6. Scan page items via search() and play selected ref
+                search_task = asyncio.create_task(
+                    asyncio.to_thread(h.music_search, query="Плейлист дня 1", kind="playlist")
+                )
+                scan_msg = str(await asyncio.wait_for(ws.recv(), 3))
+                assert scan_msg.startswith("SCAN_PAGE ")
+                scan_req = json.loads(scan_msg[len("SCAN_PAGE "):])
+                await ws.send(
+                    f'SCAN_RESULT {scan_req["reqId"]} '
+                    + json.dumps(
+                        [{"title": "Плейлист дня 1", "subtitle": "VK Music", "kind": "playlist"}],
+                        ensure_ascii=False,
+                    )
+                )
+                search_res = await search_task
+                assert search_res.error_code == ""
+                assert len(search_res.items) == 1
+                assert search_res.items[0].title == "Плейлист дня 1"
+
+                play_ref_task = asyncio.create_task(
+                    asyncio.to_thread(h.music_play, item_ref=search_res.items[0].item_ref)
+                )
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                assert payload["service"] == "vk"
+                assert payload["action"] == "playlist"
+                assert payload["query"] == "Плейлист дня 1"
+                assert (await play_ref_task).error_code == ""
+
+                # Empty query while already playing refuses with guidance instead of faking success.
+                await ws.send(f"0 9 {player_data(**dict(SOUNDCLOUD, name='VK', state=0, title='PlayingNow'))}")
+                await asyncio.to_thread(
+                    _wait_for, lambda: [s for s in h.music_snapshot().sessions if s.service_id == "vk"]
+                )
+                empty_playing = await asyncio.to_thread(h.music_play, query="")
+                assert empty_playing.error_code == "unavailable"
+                assert "query" in empty_playing.error_message
+
+                # Empty query while paused still resumes playback normally.
+                await ws.send(f"0 9 {player_data(**dict(SOUNDCLOUD, name='VK', state=1, title='PausedNow'))}")
+                await asyncio.to_thread(
+                    _wait_for, lambda: [s for s in h.music_snapshot().sessions if s.status == "paused"]
+                )
+                resume_task = asyncio.create_task(asyncio.to_thread(h.music_play, query=""))
+                event = str(await asyncio.wait_for(ws.recv(), 3))
+                player_id, event_id, kind, data = event.split(" ")
+                assert (player_id, kind, data) == ("9", "0", "0")
+                await ws.send(f"3 {event_id} 1")
+                assert (await resume_task).error_code == ""
+
+        asyncio.run(browser())
+    finally:
+        h.stop()
+

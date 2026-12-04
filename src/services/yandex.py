@@ -93,6 +93,50 @@ YNISON_REFUSED = (
 )
 
 
+EXPIRED_SIGN_IN = "Sign-in expired. Connect Yandex Music again."
+
+
+class _RefreshRejected(Exception):
+    """The stored credentials cannot be renewed."""
+
+
+async def _exchange_refresh_token(refresh_token: str) -> dict[str, Any]:
+    import aiohttp  # noqa: PLC0415
+    from yandex_music._client_async.device_auth import (  # noqa: PLC0415
+        _DEFAULT_CLIENT_ID,
+        _DEFAULT_CLIENT_SECRET,
+        _OAUTH_BASE_URL,
+    )
+
+    # The SDK doesn't refresh tokens. OAuth requires the same app identity
+    # that issued the device-flow token; reuse the SDK's device-flow defaults.
+    async with aiohttp.request(
+        "POST",
+        f"{_OAUTH_BASE_URL}/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": _DEFAULT_CLIENT_ID,
+            "client_secret": _DEFAULT_CLIENT_SECRET,
+        },
+        timeout=aiohttp.ClientTimeout(total=REST_TIMEOUT),
+        allow_redirects=False,
+    ) as response:
+        body = await response.json()
+        if not isinstance(body, dict):
+            raise RuntimeError("Yandex OAuth returned an unexpected response")
+        if response.status in (400, 401) and body.get("error") == "invalid_grant":
+            raise _RefreshRejected
+        if response.status != 200 or not isinstance(body.get("access_token"), str) or not body["access_token"]:
+            # Never surface the response body or submitted credentials.
+            raise RuntimeError("Yandex OAuth did not return an access token")
+        return body
+
+
+def _token_expiry(expires_in: Any) -> float:
+    return time.time() + expires_in if isinstance(expires_in, (int, float)) and expires_in > 0 else 0
+
+
 @dataclass
 class TrackMeta:
     title: str
@@ -186,17 +230,20 @@ class YandexAdapter(Adapter):
         self._login: dict[str, Any] = {}
         # Ynison refused this connection: the status says so until a state arrives.
         self._ynison_refused = False
+        self._generation = 0
 
     # --- lifecycle -------------------------------------------------------------
     async def start(self) -> None:
-        token = self.ctx.credentials.get(SERVICE).get("access_token")
-        if not token:
+        credentials = self.ctx.credentials.get(SERVICE)
+        if not (credentials.get("access_token") or credentials.get("refresh_token")):
             self._set_status("signed_out", NOT_SIGNED_IN)
             return
-        await self._open(token)
+        await self._open()
 
     async def stop(self) -> None:
-        for task in list(self._tasks):
+        self._generation += 1
+        tasks = self._tasks - {asyncio.current_task()}
+        for task in tasks:
             task.cancel()
         self._tasks.clear()
         if self._ynison is not None:
@@ -209,25 +256,68 @@ class YandexAdapter(Adapter):
         self._state = None
         self._login = {}
         self._ynison_refused = False
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._fetching.clear()
         self.ctx.changed()
 
-    async def _open(self, token: str) -> None:
+    async def _renew(self, credentials: dict, generation: int) -> str:
+        refresh_token = credentials.get("refresh_token")
+        if not refresh_token:
+            raise _RefreshRejected
+        body = await _exchange_refresh_token(refresh_token)
+        if generation != self._generation:
+            raise asyncio.CancelledError
+        token = body["access_token"]
+        self.ctx.credentials.set(SERVICE, {
+            **credentials,
+            "access_token": token,
+            "refresh_token": body.get("refresh_token") or refresh_token,
+            "expires_at": _token_expiry(body.get("expires_in")),
+        })
+        return token
+
+    async def _open(self, force_refresh: bool = False) -> None:
         from yandex_music import ClientAsync  # noqa: PLC0415
         from yandex_music.exceptions import UnauthorizedError  # noqa: PLC0415
         from yandex_music.ynison import YnisonClientAsync  # noqa: PLC0415
 
+        generation = self._generation
+        credentials = self.ctx.credentials.get(SERVICE)
+        token = credentials.get("access_token") or ""
+        expires = credentials.get("expires_at") or 0
+        refreshed = force_refresh or not token or (
+            bool(credentials.get("refresh_token")) and isinstance(expires, (int, float)) and 0 < expires <= time.time()
+        )
         try:
-            self._client = await asyncio.wait_for(ClientAsync(token).init(), REST_TIMEOUT)
-        except UnauthorizedError:
-            self._set_status("error", "Sign-in expired. Connect Yandex Music again.")
+            if refreshed:
+                token = await self._renew(credentials, generation)
+                force_refresh = False
+            try:
+                client = await asyncio.wait_for(ClientAsync(token).init(), REST_TIMEOUT)
+            except UnauthorizedError:
+                if refreshed:
+                    raise
+                token = await self._renew(credentials, generation)
+                force_refresh = False  # A rotated token was persisted; retry init, not the exchange.
+                client = await asyncio.wait_for(ClientAsync(token).init(), REST_TIMEOUT)
+        except (_RefreshRejected, UnauthorizedError):
+            if generation == self._generation:
+                self._set_status("error", EXPIRED_SIGN_IN)
             return
         except Exception as exc:  # noqa: BLE001 — offline at startup is not fatal
-            self._set_status("error", f"Yandex Music is unreachable: {exc}")
-            self._spawn(self._retry_open(token))
+            if generation == self._generation:
+                log.info("yandex: startup failed (%s)", type(exc).__name__)
+                self._set_status("error", "Yandex Music is unreachable. Retrying shortly.")
+                self._spawn(self._retry_open(force_refresh))
+            return
+        if generation != self._generation:
             return
 
+        self._client = client
         self._ynison = YnisonClientAsync(token, device_title=DEVICE_TITLE)
-        self._ynison.on_state(self._on_state)
+        ynison = self._ynison
+        ynison.on_state(lambda state: self._on_state(state) if self._ynison is ynison else None)
         self._ynison.on_error(self._on_error)
         self._spawn(self._run_ynison())
         self._spawn(self._likes_loop())
@@ -247,8 +337,7 @@ class YandexAdapter(Adapter):
             except asyncio.CancelledError:
                 raise
             except YnisonUnauthorizedError:
-                self._state = None
-                self._set_status("error", "Sign-in expired. Connect Yandex Music again.")
+                await self._restart_auth()
                 return
             except Exception as exc:  # noqa: BLE001 — displaced, go-away, too many retries
                 go_away = getattr(exc, "go_away_seconds", None)
@@ -265,10 +354,23 @@ class YandexAdapter(Adapter):
                     self.ctx.changed()
                 await asyncio.sleep(wait)
 
-    async def _retry_open(self, token: str) -> None:
+    async def _restart_auth(self) -> None:
+        # Detach the current worker before stopping its peers. Keep it tracked
+        # while reopening so disconnect can still cancel the exchange.
+        task = asyncio.current_task()
+        generation = self._generation + 1
+        await self.stop()
+        if generation != self._generation:
+            return
+        if task is not None:
+            self._tasks.add(task)
+        self._set_status("connecting", "Renewing Yandex sign-in…")
+        await self._open(force_refresh=True)
+
+    async def _retry_open(self, force_refresh: bool) -> None:
         await asyncio.sleep(30)
         if self._client is None:
-            await self._open(token)
+            await self._open(force_refresh)
 
     def _spawn(self, coro) -> None:
         task = asyncio.ensure_future(coro)
@@ -357,6 +459,8 @@ class YandexAdapter(Adapter):
             self._tracks.popitem(last=False)
 
     async def _likes_loop(self) -> None:
+        from yandex_music.exceptions import UnauthorizedError  # noqa: PLC0415
+
         while True:
             try:
                 # The whole list each time: an "unchanged since revision N"
@@ -370,6 +474,9 @@ class YandexAdapter(Adapter):
                     self._likes = {str(t.id).split(":")[0] for t in liked.tracks}
                     self._likes_revision = revision or self._likes_revision or 1
                     self.ctx.changed()
+            except UnauthorizedError:
+                await self._restart_auth()
+                return
             except Exception as exc:  # noqa: BLE001
                 log.info("yandex: likes refresh failed: %s", exc)
             await asyncio.sleep(LIKES_REFRESH)
@@ -863,8 +970,8 @@ class YandexAdapter(Adapter):
             while time.monotonic() < deadline:
                 await asyncio.sleep(interval)
                 try:
-                    token = await client.poll_device_token(code.device_code)
-                except NetworkError as exc:
+                    token = await asyncio.wait_for(client.poll_device_token(code.device_code), REST_TIMEOUT)
+                except (NetworkError, asyncio.TimeoutError) as exc:
                     log.info("yandex: sign-in poll failed, retrying: %s", exc)
                     continue
                 except Exception as exc:  # noqa: BLE001 — denied or expired
@@ -878,14 +985,20 @@ class YandexAdapter(Adapter):
                     {
                         "access_token": token.access_token,
                         "refresh_token": token.refresh_token or "",
-                        "expires_at": time.time() + (token.expires_in or 0),
+                        "expires_at": _token_expiry(token.expires_in),
                     },
                 )
                 self._login = {}
-                # Restarting cancels every task of this adapter, this one too.
-                self._tasks.discard(asyncio.current_task())
+                generation = self._generation + 1
                 await self.stop()
-                await self.start()
+                if generation == self._generation:
+                    task = asyncio.current_task()
+                    if task is not None:
+                        self._tasks.add(task)
+                    self._likes.clear()
+                    self._likes_revision = 0
+                    self._tracks.clear()
+                    await self.start()
                 return
             self._login = {}
             self._set_status("signed_out", "The sign-in code expired. Try again.")
@@ -894,6 +1007,7 @@ class YandexAdapter(Adapter):
     async def disconnect(self) -> None:
         self.ctx.credentials.delete(SERVICE)
         await self.stop()
+        self._tracks.clear()
         self._likes.clear()
         self._likes_revision = 0
         self._set_status("signed_out", NOT_SIGNED_IN)
