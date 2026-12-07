@@ -53,6 +53,37 @@
     return playing || list.find((el) => el.duration > 0) || list[0] || null;
   }
 
+  // The site's play/pause button: readState() reads the state from it and
+  // TRY_SET_STATE presses it.
+  const PLAY_SELECTORS = {
+    VK: [
+      ".audio_page_player_play",
+      ".top_audio_player_play",
+      'button[aria-label*="Воспроизвести"]',
+      'button[aria-label*="Пауза"]',
+      '[data-testid*="audio-player-play"]',
+      '[class*="AudioMix"] button',
+      '[class*="vkmix"] button',
+      ".audio_row_play_btn",
+    ],
+    "Yandex Music": [
+      '[class*="PlayerBar"] button[aria-label*="Пауза"]',
+      '[class*="PlayerBar"] button[aria-label*="Воспроизвести"]',
+      '[class*="PlayerBar"] button[aria-label*="Pause"]',
+      '[class*="PlayerBar"] button[aria-label*="Play"]',
+      ".player-controls__btn_play",
+      'button[aria-label*="Моя волна"]',
+    ],
+    "YouTube Music": ["#play-pause-button", 'ytmusic-player-bar button[aria-label*="Pause"]', 'ytmusic-player-bar button[aria-label*="Play"]'],
+    Spotify: ['button[data-testid="control-button-playpause"]', '[data-testid="play-button"]'],
+    SoundCloud: [".playControls__play", ".playControl"],
+  };
+
+  function findPlayButton() {
+    const selectors = PLAY_SELECTORS[SITE] || [];
+    return queryFirst(selectors, true) || queryFirst(selectors, false);
+  }
+
   function findLikeButton() {
     if (SITE === "VK") {
       const selectors = [
@@ -389,30 +420,7 @@
 
     if (command === "TRY_SET_STATE") {
       const wantPlay = arg === "0" || arg === "PLAYING";
-      const playSelectorsBySite = {
-        VK: [
-          ".audio_page_player_play",
-          ".top_audio_player_play",
-          'button[aria-label*="Воспроизвести"]',
-          'button[aria-label*="Пауза"]',
-          '[data-testid*="audio-player-play"]',
-          '[class*="AudioMix"] button',
-          '[class*="vkmix"] button',
-          ".audio_row_play_btn",
-        ],
-        "Yandex Music": [
-          '[class*="PlayerBar"] button[aria-label*="Пауза"]',
-          '[class*="PlayerBar"] button[aria-label*="Воспроизвести"]',
-          '[class*="PlayerBar"] button[aria-label*="Pause"]',
-          '[class*="PlayerBar"] button[aria-label*="Play"]',
-          ".player-controls__btn_play",
-          'button[aria-label*="Моя волна"]',
-        ],
-        "YouTube Music": ["#play-pause-button", 'ytmusic-player-bar button[aria-label*="Pause"]', 'ytmusic-player-bar button[aria-label*="Play"]'],
-        Spotify: ['button[data-testid="control-button-playpause"]', '[data-testid="play-button"]'],
-        SoundCloud: [".playControls__play", ".playControl"],
-      };
-      const btn = queryFirst(playSelectorsBySite[SITE] || [], true) || queryFirst(playSelectorsBySite[SITE] || [], false);
+      const btn = findPlayButton();
       if (btn) {
         if (wantPlay !== isPlayButtonPlaying(btn)) btn.click();
         return true;

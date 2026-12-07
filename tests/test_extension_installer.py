@@ -35,6 +35,46 @@ new Function('return (' + eval('(function(){ ' + fnBlock + '; return buildFindMa
     assert res.returncode == 0, res.stderr
 
 
+@pytest.mark.parametrize(
+    "host",
+    ["music.youtube.com", "vk.com", "music.yandex.ru", "open.spotify.com", "soundcloud.com"],
+)
+def test_content_script_reports_the_playing_track(host: str):
+    # The tab's own state is what makes a browser session name its track; when
+    # the content script cannot answer, the bridge sends the tab's bare title.
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    script = """
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync('browser-extension/content.js', 'utf8');
+const none = () => null;
+const g = {
+  location: { hostname: process.argv[1], pathname: '/audio' },
+  document: { querySelector: none, querySelectorAll: () => [] },
+  navigator: { mediaSession: { playbackState: 'playing', metadata: {
+    title: 'Династия', artist: 'MADK1D', album: '', artwork: [{ src: 'https://example.com/cover.jpg' }],
+  } } },
+  setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
+};
+g.window = g;
+let listener = null;
+g.chrome = { runtime: {
+  sendMessage: () => Promise.resolve(),
+  onMessage: { addListener: (f) => { listener = f; }, removeListener() {} },
+} };
+new Function(...Object.keys(g), src)(...Object.values(g));
+let reply = null;
+listener({ type: 'REQUEST_STATE' }, {}, (r) => { reply = r; });
+assert.equal(reply.stateData.title, 'Династия');
+assert.equal(reply.stateData.artist, 'MADK1D');
+assert.equal(reply.stateData.cover, 'https://example.com/cover.jpg');
+assert.equal(reply.stateData.state, 0);
+"""
+    res = subprocess.run([node, "-e", script, host], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
 def test_install_extension_opens_local_install_page_in_default_browser(tmp_path: Path):
     target = tmp_path / 'extension'
     with (
