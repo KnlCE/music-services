@@ -355,21 +355,37 @@ def one_per_playback(sessions: list[Session]) -> list[Session]:
     """One session per tab that two extensions both report.
 
     Astra's own bridge and the official WebNowPlaying extension may both be
-    connected and read the same tab: the same site, title and artist. The one
-    kept is the playing one, then the one with more controls, then the first,
-    so the same one keeps being chosen while both report.
+    connected and read the same tab: the same site, title and artist, from two
+    browsers' connections. The one kept is the one with more controls, then the
+    first; never the one that plays: the two report a play or a pause a moment
+    apart, and the kept one flipped between them on every press, so Astra saw
+    the player go and another come (the owner's island lost its player). Two
+    tabs of ONE extension are two playbacks, the same video in both included.
     """
-    best: dict[tuple[str, str, str], Session] = {}
-    order: list[tuple[str, str, str]] = []
+    kept: list[Session] = []
     for session in sessions:
-        key = (session.service_id, session.title.strip().casefold(), session.artist.strip().casefold())
-        kept = best.get(key)
-        if kept is None:
-            best[key] = session
-            order.append(key)
-        elif (session.status == "playing", len(session.controls)) > (kept.status == "playing", len(kept.controls)):
-            best[key] = session
-    return [best[key] for key in order]
+        twin = next(
+            (
+                i
+                for i, other in enumerate(kept)
+                if _playback(other) == _playback(session) and _browser(other) != _browser(session)
+            ),
+            None,
+        )
+        if twin is None:
+            kept.append(session)
+        elif len(session.controls) > len(kept[twin].controls):
+            kept[twin] = session
+    return kept
+
+
+def _playback(session: Session) -> tuple[str, str, str]:
+    return (session.service_id, session.title.strip().casefold(), session.artist.strip().casefold())
+
+
+def _browser(session: Session) -> str:
+    """The connection that reported it: ``wnp.<n>`` of ``_Connection.key``."""
+    return session.key.partition("-")[0]
 
 
 class _Connection:

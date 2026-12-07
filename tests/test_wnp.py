@@ -124,9 +124,14 @@ def test_one_tab_reported_by_two_extensions_is_one_session():
     music = Player("wnp.2-41", parse_fields(player_data(**SOUNDCLOUD))).session()
     kept = one_per_playback([official, music, bridge])
     assert [s.key for s in kept] == ["wnp.2-40", "wnp.2-41"]
-    # Paused, the richer one stays the one kept.
-    official.status = bridge.status = "paused"
-    assert [s.key for s in one_per_playback([official, bridge])] == ["wnp.2-40"]
+    # The two report a press a moment apart: the one kept never flips, or Astra
+    # sees the player go and another come.
+    for statuses in [("playing", "paused"), ("paused", "playing"), ("paused", "paused")]:
+        official.status, bridge.status = statuses
+        assert [s.key for s in one_per_playback([official, bridge])] == ["wnp.2-40"]
+    # The same video in two tabs of one extension is two playbacks.
+    second_tab = Player("wnp.2-42", parse_fields(player_data(**video))).session()
+    assert [s.key for s in one_per_playback([bridge, second_tab])] == ["wnp.2-40", "wnp.2-42"]
 
 
 def test_a_site_without_ratings_offers_no_like():
