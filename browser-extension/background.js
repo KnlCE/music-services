@@ -106,6 +106,10 @@ function connect() {
 
   socket.addEventListener("open", () => {
     connected = true;
+    // Tells the plugin this is Astra's own bridge: it then reads this browser's
+    // tabs from here alone, and no longer hears the official WebNowPlaying
+    // extension in the same browser.
+    sendFrame("ASTRA_BRIDGE " + chrome.runtime.getManifest().version);
     reconnectDelayMs = 2000;
     if (keepaliveTimer) clearInterval(keepaliveTimer);
     keepaliveTimer = setInterval(() => {

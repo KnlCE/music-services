@@ -35,6 +35,7 @@ import json
 import logging
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import quote
@@ -379,6 +380,38 @@ def one_per_playback(sessions: list[Session]) -> list[Session]:
     return kept
 
 
+def readable_players(connections: Iterable["_Connection"]) -> list[Player]:
+    """The tabs to report, from every connected extension.
+
+    Where Astra's own bridge is connected from a browser, it alone reads that
+    browser's tabs: one stable session per tab (Chrome's tab id), pressed in
+    that tab. The official WebNowPlaying extension in the same browser is not
+    heard: it counts a YouTube preview under the pointer as playing and renews
+    its ids on every page load, so its copy of the same tabs made a video
+    another tab had paused look like a second player that plays (the owner,
+    2026-12-07). Without the bridge, the official extension is heard as
+    before, except for YouTube videos, which only the bridge reads.
+    """
+    connections = list(connections)
+    bridged = {conn.user_agent for conn in connections if conn.bridge}
+    out: list[Player] = []
+    for conn in connections:
+        if not conn.bridge and conn.user_agent in bridged:
+            continue
+        for player in conn.players.values():
+            site = player.site
+            if not conn.bridge and site is not None and site[0] == "youtube":
+                continue
+            out.append(player)
+    return out
+
+
+def _user_agent(socket) -> str:
+    """The browser an extension connects from (the handshake's User-Agent)."""
+    request = getattr(socket, "request", None)
+    return request.headers.get("User-Agent", "") if request is not None else ""
+
+
 def _playback(session: Session) -> tuple[str, str, str]:
     return (session.service_id, session.title.strip().casefold(), session.artist.strip().casefold())
 
@@ -395,6 +428,9 @@ class _Connection:
         self.number = number
         self.socket = socket
         self.players: dict[str, Player] = {}
+        #: Astra Music Bridge said hello (``ASTRA_BRIDGE <version>``).
+        self.bridge = False
+        self.user_agent = _user_agent(socket)
         self.waiting: dict[str, asyncio.Future] = {}
         self.scan_waiting: dict[str, asyncio.Future] = {}
         self.events = itertools.count(1)
@@ -528,6 +564,11 @@ class WebNowPlayingAdapter(Adapter):
             session = removed.session() if removed is not None else None
             if session is not None and not self.ctx.covered(session.service_id):
                 self.ctx.changed()
+        elif kind == "ASTRA_BRIDGE":
+            if not conn.bridge:
+                conn.bridge = True
+                log.info("wnp: browser %s is Astra Music Bridge %s", conn.number, rest.strip())
+                self.ctx.changed()
         elif kind == EVENT_RESULT:
             event_id, _, result = rest.partition(" ")
             waiter = conn.waiting.pop(event_id, None)
@@ -558,12 +599,11 @@ class WebNowPlayingAdapter(Adapter):
 
     def sessions(self) -> list[Session]:
         out: list[Session] = []
-        for conn in self._connections.values():
-            for player in conn.players.values():
-                session = player.session()
-                if session is None or self.ctx.covered(session.service_id):
-                    continue
-                out.append(session)
+        for player in readable_players(self._connections.values()):
+            session = player.session()
+            if session is None or self.ctx.covered(session.service_id):
+                continue
+            out.append(session)
         return one_per_playback(out)
 
     def describe(self) -> dict[str, Any]:

@@ -11,7 +11,7 @@ from astra_plugin_sdk.testing import Harness
 
 from conftest import ALL_OFF
 from src.plugin import MusicServices
-from src.services.wnp import FIELDS, Player, one_per_playback, parse_fields
+from src.services.wnp import FIELDS, Player, _Connection, one_per_playback, parse_fields, readable_players
 
 SEP = "|"
 
@@ -132,6 +132,32 @@ def test_one_tab_reported_by_two_extensions_is_one_session():
     # The same video in two tabs of one extension is two playbacks.
     second_tab = Player("wnp.2-42", parse_fields(player_data(**video))).session()
     assert [s.key for s in one_per_playback([bridge, second_tab])] == ["wnp.2-40", "wnp.2-42"]
+
+
+def _browser(number: int, *, bridge: bool, user_agent: str, tabs: list[tuple[str, str, str]]) -> _Connection:
+    conn = _Connection(number, None)
+    conn.bridge = bridge
+    conn.user_agent = user_agent
+    for player_id, site, title in tabs:
+        player = Player(conn.key(player_id))
+        player.fields.update(name=site, title=title, state=0)
+        conn.players[player_id] = player
+    return conn
+
+
+def test_where_the_bridge_reads_a_browser_the_official_extension_there_is_not_heard():
+    """The owner's Chrome runs both extensions: only the bridge's tabs count there.
+    The official extension in ANOTHER browser is still heard, but never for a
+    YouTube video (it counts hover previews as playing)."""
+    chrome, firefox = "Mozilla/5.0 Chrome/131", "Mozilla/5.0 Firefox/133"
+    bridge = _browser(1, bridge=True, user_agent=chrome, tabs=[("7", "YouTube Music", "Song"), ("8", "YouTube", "A video")])
+    official = _browser(2, bridge=False, user_agent=chrome, tabs=[("a1", "YouTube Music", "Song"), ("b2", "YouTube", "Preview")])
+    elsewhere = _browser(3, bridge=False, user_agent=firefox, tabs=[("c3", "SoundCloud", "Track"), ("d4", "YouTube", "Clip")])
+    keys = [player.key for player in readable_players([bridge, official, elsewhere])]
+    assert keys == ["wnp.1-7", "wnp.1-8", "wnp.3-c3"]
+
+    alone = _browser(4, bridge=False, user_agent=chrome, tabs=[("e5", "YouTube Music", "Song")])
+    assert [p.key for p in readable_players([alone])] == ["wnp.4-e5"], "no bridge: heard as before"
 
 
 def test_a_site_without_ratings_offers_no_like():
