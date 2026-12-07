@@ -386,6 +386,21 @@ async function runMainWorldAction(tabId, command, arg) {
             }
           }
         }
+
+        // YouTube Music skips through its own player, as the official WebNowPlaying
+        // does: the content script found no «next» or «previous» button to click
+        // there, and every skip Astra asked for was refused (the owner, 2026-12-08).
+        if (host === "music.youtube.com") {
+          const api = document.querySelector("ytmusic-player-bar")?.playerApi;
+          if (cmd === "TRY_SKIP_NEXT" && api && typeof api.nextVideo === "function") {
+            api.nextVideo();
+            return true;
+          }
+          if (cmd === "TRY_SKIP_PREVIOUS" && api && typeof api.previousVideo === "function") {
+            api.previousVideo();
+            return true;
+          }
+        }
         return false;
       },
     });
