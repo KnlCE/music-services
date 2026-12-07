@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Astra Music Bridge",
-  "version": "0.3.11",
-  "description": "Connects browser music tabs (VK Music, Yandex Music, YouTube Music, Spotify, SoundCloud) to Astra.",
+  "version": "0.3.12",
+  "description": "Connects browser music tabs (VK Music, Yandex Music, YouTube Music, Spotify, SoundCloud) and YouTube videos to Astra.",
   "permissions": [
     "tabs",
     "alarms",
@@ -18,7 +18,8 @@
     "https://music.yandex.com/*",
     "https://music.youtube.com/*",
     "https://open.spotify.com/*",
-    "https://soundcloud.com/*"
+    "https://soundcloud.com/*",
+    "https://www.youtube.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -34,7 +35,8 @@
         "https://music.yandex.com/*",
         "https://music.youtube.com/*",
         "https://open.spotify.com/*",
-        "https://soundcloud.com/*"
+        "https://soundcloud.com/*",
+        "https://www.youtube.com/*"
       ],
       "js": [
         "content.js"

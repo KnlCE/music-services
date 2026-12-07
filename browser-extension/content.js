@@ -12,6 +12,7 @@
     }
     if (host === "music.yandex.ru" || host === "music.yandex.com") return "Yandex Music";
     if (host === "music.youtube.com") return "YouTube Music";
+    if (host === "www.youtube.com" || host === "youtube.com") return "YouTube";
     if (host === "open.spotify.com") return "Spotify";
     if (host === "soundcloud.com") return "SoundCloud";
     return null;
@@ -77,6 +78,7 @@
     "YouTube Music": ["#play-pause-button", 'ytmusic-player-bar button[aria-label*="Pause"]', 'ytmusic-player-bar button[aria-label*="Play"]'],
     Spotify: ['button[data-testid="control-button-playpause"]', '[data-testid="play-button"]'],
     SoundCloud: [".playControls__play", ".playControl"],
+    YouTube: [".ytp-play-button"],
   };
 
   function findPlayButton() {
@@ -162,6 +164,12 @@
       return queryFirst([
         ".playbackSoundBadge__like",
         ".playControls button.sc-button-like",
+      ]);
+    }
+    if (SITE === "YouTube") {
+      return queryFirst([
+        "ytd-watch-metadata like-button-view-model button",
+        "ytd-watch-metadata #segmented-like-button button",
       ]);
     }
     return null;
@@ -327,6 +335,20 @@
         const a = document.querySelector(".playbackSoundBadge__lightLink");
         if (a) artist = (a.getAttribute("title") || a.textContent || "").trim();
       }
+    } else if (SITE === "YouTube") {
+      // A video's own page: its title, its channel, its thumbnail.
+      if (!title) {
+        const t = document.querySelector("ytd-watch-metadata h1 yt-formatted-string, ytd-watch-metadata h1");
+        if (t) title = t.textContent.trim();
+      }
+      if (!artist) {
+        const a = document.querySelector("ytd-watch-metadata ytd-channel-name a, #owner ytd-channel-name a");
+        if (a) artist = a.textContent.trim();
+      }
+      if (!cover) {
+        const id = new URLSearchParams(location.search || "").get("v");
+        if (id) cover = `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`;
+      }
     }
 
     let state = 2;
@@ -444,6 +466,7 @@
         '[data-testid="control-button-skip-forward"]',
         ".skipControl__next",
         ".playControls__next",
+        ".ytp-next-button",
         'button[aria-label*="Следующ"]',
         'button[aria-label*="Next"]',
       ]);
@@ -460,6 +483,7 @@
         '[data-testid="control-button-skip-back"]',
         ".skipControl__previous",
         ".playControls__prev",
+        ".ytp-prev-button",
         'button[aria-label*="Предыдущ"]',
         'button[aria-label*="Previous"]',
       ]);
@@ -511,6 +535,11 @@
   }
 
   function isMusicTabActive(data) {
+    // YouTube's other pages (home, search) play silent previews: a player is a
+    // video's page, or the miniplayer still playing a named video over them.
+    if (SITE === "YouTube") {
+      return /^\/(watch|shorts|live)\b/.test(location.pathname) || (data.state === 0 && Boolean(data.title));
+    }
     if (SITE !== "VK") return true;
     if (data.title || data.state !== 2) return true;
     if (/^\/(audio|audios|music)/i.test(location.pathname)) return true;

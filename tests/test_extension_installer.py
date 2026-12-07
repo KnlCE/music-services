@@ -37,7 +37,7 @@ new Function('return (' + eval('(function(){ ' + fnBlock + '; return buildFindMa
 
 @pytest.mark.parametrize(
     "host",
-    ["music.youtube.com", "vk.com", "music.yandex.ru", "open.spotify.com", "soundcloud.com"],
+    ["music.youtube.com", "vk.com", "music.yandex.ru", "open.spotify.com", "soundcloud.com", "www.youtube.com"],
 )
 def test_content_script_reports_the_playing_track(host: str):
     # The tab's own state is what makes a browser session name its track; when
@@ -72,6 +72,39 @@ assert.equal(reply.stateData.cover, 'https://example.com/cover.jpg');
 assert.equal(reply.stateData.state, 0);
 """
     res = subprocess.run([node, "-e", script, host], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_youtube_home_page_is_no_player_but_a_video_page_is():
+    # The home page plays silent previews; only a video's page is a player.
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    script = """
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync('browser-extension/content.js', 'utf8');
+function state(pathname, search) {
+  const g = {
+    location: { hostname: 'www.youtube.com', pathname, search },
+    document: { querySelector: () => null, querySelectorAll: () => [] },
+    navigator: { mediaSession: { playbackState: 'none', metadata: null } },
+    setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
+  };
+  g.window = g;
+  let listener = null;
+  g.chrome = { runtime: {
+    sendMessage: () => Promise.resolve(),
+    onMessage: { addListener: (f) => { listener = f; }, removeListener() {} },
+  } };
+  new Function(...Object.keys(g), src)(...Object.values(g));
+  let reply = null;
+  listener({ type: 'REQUEST_STATE' }, {}, (r) => { reply = r; });
+  return reply.stateData;
+}
+assert.equal(state('/', ''), null);
+assert.equal(state('/watch', '?v=abc123').cover, 'https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+"""
+    res = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
 
 

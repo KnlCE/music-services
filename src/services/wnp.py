@@ -218,8 +218,10 @@ def _strip_playlist_prefix(query: str) -> str:
     return _PLAYLIST_PREFIX.sub("", stripped).strip(" \"'«»")
 
 
-#: The music sites worth a session, by the extension's site name. Video sites
-#: (YouTube, Twitch, Netflix) stay with the browser's own media session.
+#: The sites worth a session, by the extension's site name. YouTube is one: the
+#: browser has ONE media session for all its tabs, so a video left without a
+#: session of its own vanished whenever music took that one over (the owner,
+#: 2026-12-07). Other video sites (Twitch, Netflix) stay with the browser's.
 SITES = {
     "SoundCloud": ("soundcloud", "SoundCloud"),
     "VK": ("vk", "VK Music"),
@@ -236,6 +238,7 @@ SITES = {
     "Tidal": ("tidal", "TIDAL"),
     "Bandcamp": ("bandcamp", "Bandcamp"),
     "Pandora": ("pandora", "Pandora"),
+    "YouTube": ("youtube", "YouTube"),
 }
 
 #: An extension page connects with its own scheme as the Origin; a web page
@@ -346,6 +349,27 @@ class Player:
             volume=int(self.get("volume", -1)),
             controls=self.controls(),
         )
+
+
+def one_per_playback(sessions: list[Session]) -> list[Session]:
+    """One session per tab that two extensions both report.
+
+    Astra's own bridge and the official WebNowPlaying extension may both be
+    connected and read the same tab: the same site, title and artist. The one
+    kept is the playing one, then the one with more controls, then the first,
+    so the same one keeps being chosen while both report.
+    """
+    best: dict[tuple[str, str, str], Session] = {}
+    order: list[tuple[str, str, str]] = []
+    for session in sessions:
+        key = (session.service_id, session.title.strip().casefold(), session.artist.strip().casefold())
+        kept = best.get(key)
+        if kept is None:
+            best[key] = session
+            order.append(key)
+        elif (session.status == "playing", len(session.controls)) > (kept.status == "playing", len(kept.controls)):
+            best[key] = session
+    return [best[key] for key in order]
 
 
 class _Connection:
@@ -524,7 +548,7 @@ class WebNowPlayingAdapter(Adapter):
                 if session is None or self.ctx.covered(session.service_id):
                     continue
                 out.append(session)
-        return out
+        return one_per_playback(out)
 
     def describe(self) -> dict[str, Any]:
         out = super().describe()

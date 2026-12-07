@@ -11,7 +11,7 @@ from astra_plugin_sdk.testing import Harness
 
 from conftest import ALL_OFF
 from src.plugin import MusicServices
-from src.services.wnp import FIELDS, Player, parse_fields
+from src.services.wnp import FIELDS, Player, one_per_playback, parse_fields
 
 SEP = "|"
 
@@ -106,9 +106,27 @@ def test_repeat_is_offered_only_where_the_extension_will_do_it():
     assert "repeat" in Player("k", parse_fields(player_data(**SOUNDCLOUD))).controls()
 
 
-def test_a_video_site_is_left_to_the_browsers_own_media_session():
+def test_a_youtube_video_is_its_own_session_other_video_sites_are_not():
+    # The browser's one media session follows whichever tab plays: a video
+    # without a session of its own vanished while music played.
     youtube = dict(SOUNDCLOUD, name="YouTube")
-    assert Player("wnp.1-7", parse_fields(player_data(**youtube))).session() is None
+    session = Player("wnp.1-7", parse_fields(player_data(**youtube))).session()
+    assert session is not None and session.service_id == "youtube"
+    twitch = dict(SOUNDCLOUD, name="Twitch")
+    assert Player("wnp.1-8", parse_fields(player_data(**twitch))).session() is None
+
+
+def test_one_tab_reported_by_two_extensions_is_one_session():
+    video = dict(SOUNDCLOUD, name="YouTube", title="A video", artist="A channel")
+    bare_controls = dict(video, can_skip_next=False, can_set_shuffle=False, can_set_repeat=False)
+    official = Player("wnp.1-7", parse_fields(player_data(**bare_controls))).session()
+    bridge = Player("wnp.2-40", parse_fields(player_data(**video))).session()
+    music = Player("wnp.2-41", parse_fields(player_data(**SOUNDCLOUD))).session()
+    kept = one_per_playback([official, music, bridge])
+    assert [s.key for s in kept] == ["wnp.2-40", "wnp.2-41"]
+    # Paused, the richer one stays the one kept.
+    official.status = bridge.status = "paused"
+    assert [s.key for s in one_per_playback([official, bridge])] == ["wnp.2-40"]
 
 
 def test_a_site_without_ratings_offers_no_like():

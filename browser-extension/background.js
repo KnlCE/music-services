@@ -156,12 +156,17 @@ function detectSiteFromUrl(rawUrl) {
     if (host === "soundcloud.com") {
       return { site: "SoundCloud", service: "soundcloud", path: u.pathname };
     }
+    if (host === "www.youtube.com" || host === "youtube.com") {
+      return { site: "YouTube", service: "youtube", path: u.pathname };
+    }
   } catch {}
   return null;
 }
 
 function isLikelyMusicTab(tab, info) {
   if (!info) return false;
+  // A video's page, or a tab playing out loud (the miniplayer over the home page).
+  if (info.site === "YouTube") return Boolean(tab.audible) || /^\/(watch|shorts|live)\b/.test(info.path || "");
   if (info.site !== "VK") return true;
   if (tab.audible) return true;
   return /^\/(audio|audios|music)/i.test(info.path || "");
@@ -171,7 +176,7 @@ function cleanTabTitle(rawTitle, site) {
   const title = (rawTitle || "").trim();
   if (!title) return site;
   return title
-    .replace(/\s*[-|—]\s*(YouTube Music|Spotify|SoundCloud|Яндекс Музыка|Yandex Music|ВКонтакте|VK).*$/i, "")
+    .replace(/\s*[-|—]\s*(YouTube Music|YouTube|Spotify|SoundCloud|Яндекс Музыка|Yandex Music|ВКонтакте|VK).*$/i, "")
     .trim() || site;
 }
 
