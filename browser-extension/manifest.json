@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Astra Music Bridge",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "description": "Connects browser music tabs (VK Music, Yandex Music, YouTube Music, Spotify, SoundCloud) and YouTube videos to Astra.",
   "permissions": [
     "tabs",
@@ -42,6 +42,25 @@
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://vk.com/*",
+        "https://*.vk.com/*",
+        "https://vk.ru/*",
+        "https://*.vk.ru/*",
+        "https://music.yandex.ru/*",
+        "https://music.yandex.com/*",
+        "https://music.youtube.com/*",
+        "https://open.spotify.com/*",
+        "https://soundcloud.com/*",
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "page-media.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "action": {
