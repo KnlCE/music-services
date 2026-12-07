@@ -257,6 +257,19 @@
     return null;
   }
 
+  // The largest picture Astra can draw. Its island decodes PNG, JPEG and
+  // WebP, not AVIF: a YouTube video whose last artwork entry was AVIF showed
+  // no cover at all (the owner, 2026-12-07).
+  function pickArtwork(meta) {
+    const list = meta && Array.isArray(meta.artwork) ? meta.artwork : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const src = list[i].src || "";
+      const type = (list[i].type || "").toLowerCase();
+      if (src && !type.includes("avif") && !/\.avif([?#]|$)/i.test(src)) return src;
+    }
+    return "";
+  }
+
   function readState() {
     const audio = findAudio();
     const meta = navigator.mediaSession && navigator.mediaSession.metadata;
@@ -264,10 +277,7 @@
     let title = (meta && meta.title) || "";
     let artist = (meta && meta.artist) || "";
     let album = (meta && meta.album) || "";
-    let cover = "";
-    if (meta && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-      cover = meta.artwork[meta.artwork.length - 1].src || "";
-    }
+    let cover = pickArtwork(meta);
 
     if (SITE === "VK") {
       if (!title) {
@@ -345,10 +355,10 @@
         const a = document.querySelector("ytd-watch-metadata ytd-channel-name a, #owner ytd-channel-name a");
         if (a) artist = a.textContent.trim();
       }
-      if (!cover) {
-        const id = new URLSearchParams(location.search || "").get("v");
-        if (id) cover = `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`;
-      }
+      // The video's own thumbnail, always a JPEG: what the page lists as
+      // artwork may be a format Astra cannot draw.
+      const id = new URLSearchParams(location.search || "").get("v");
+      if (id) cover = `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`;
     }
 
     let state = 2;
@@ -379,6 +389,13 @@
       state = 1;
     }
 
+    // The page itself says it is paused: Chrome's "audible" flag, which stays
+    // on for about two seconds after the sound stops, must not outvote it.
+    const pausedSure =
+      state !== 0 &&
+      ((navigator.mediaSession && navigator.mediaSession.playbackState === "paused") ||
+        ((SITE === "YouTube" || SITE === "YouTube Music") && Boolean(audio && audio.paused)));
+
     const duration = audio && Number.isFinite(audio.duration) ? Math.floor(audio.duration) : 0;
     const position = audio && Number.isFinite(audio.currentTime) ? Math.floor(audio.currentTime) : 0;
     const volume = audio ? Math.round((audio.muted ? 0 : audio.volume) * 100) : 100;
@@ -402,6 +419,7 @@
       album,
       cover,
       state,
+      pausedSure,
       position,
       duration,
       volume,
@@ -582,9 +600,19 @@
 
   chrome.runtime.onMessage.addListener(onMessage);
   const timer = setInterval(() => report(false), 1000);
+  // A play or a pause is told at once, not at the next tick (a background
+  // tab's timers may run late). Twice: the page updates its own state, its
+  // buttons and its media session a moment after the element's event.
+  const onMedia = () => {
+    setTimeout(() => report(false), 100);
+    setTimeout(() => report(false), 400);
+  };
+  const MEDIA_EVENTS = ["play", "playing", "pause", "ended"];
+  for (const kind of MEDIA_EVENTS) document.addEventListener(kind, onMedia, true);
 
   window.__astraMusicBridgeCleanup = () => {
     clearInterval(timer);
+    for (const kind of MEDIA_EVENTS) document.removeEventListener(kind, onMedia, true);
     chrome.runtime.onMessage.removeListener(onMessage);
   };
 

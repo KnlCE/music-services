@@ -184,6 +184,13 @@ function cleanTabTitle(rawTitle, site) {
     .trim() || site;
 }
 
+// An audible tab plays, unless its page says for sure it is paused: Chrome
+// keeps "audible" on for about two seconds after the sound stops, so every
+// pause reached Astra ~2.5 s late (the owner's trace, 2026-12-07).
+function audibleState(tab, data) {
+  return tab.audible && !data.pausedSure ? { ...data, state: 0 } : data;
+}
+
 function upsertPlayer(tabId, data) {
   const now = Date.now();
   const prev = players.get(tabId);
@@ -251,7 +258,7 @@ async function scanExistingTabs() {
         const resp = await sendMessageWithInject(tab.id, { type: "REQUEST_STATE" });
         if (resp && resp.stateData) {
           openMusicIds.add(tab.id);
-          const stateData = tab.audible ? { ...resp.stateData, state: 0 } : resp.stateData;
+          const stateData = audibleState(tab, resp.stateData);
           upsertPlayer(tab.id, stateData);
         } else if (isMusic) {
           openMusicIds.add(tab.id);
@@ -1930,7 +1937,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "PLAYER_STATE" && sender.tab && sender.tab.id != null) {
-    const stateData = sender.tab.audible ? { ...msg, state: 0 } : msg;
+    const stateData = audibleState(sender.tab, msg);
     upsertPlayer(sender.tab.id, stateData);
     sendResponse({ ok: true });
     return true;
