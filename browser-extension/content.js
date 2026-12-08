@@ -12,6 +12,7 @@
     }
     if (host === "music.yandex.ru" || host === "music.yandex.com") return "Yandex Music";
     if (host === "music.youtube.com") return "YouTube Music";
+    if (host === "www.youtube.com" || host === "youtube.com") return "YouTube";
     if (host === "open.spotify.com") return "Spotify";
     if (host === "soundcloud.com") return "SoundCloud";
     return null;
@@ -51,6 +52,52 @@
     const list = Array.from(document.querySelectorAll("audio, video"));
     const playing = list.find((el) => !el.paused && el.readyState > 0);
     return playing || list.find((el) => el.duration > 0) || list[0] || null;
+  }
+
+  // Media that never had any data is not playing, whatever the page's button
+  // and media session say. Chrome holds back the load in a tab nobody has
+  // looked at yet (one restored with the browser, one opened in the
+  // background) while the page already shows «pause»; it starts once the tab
+  // is shown or a press from Astra wakes it (background.js,
+  // enableBackgroundFocus). An element that once had data stays trusted: a new
+  // track empties it for a moment.
+  const loadedMedia = new WeakSet();
+  function neverLoaded(el) {
+    if (!el) return false;
+    if (el.readyState > 0) loadedMedia.add(el);
+    return !loadedMedia.has(el);
+  }
+
+  // The site's play/pause button: readState() reads the state from it and
+  // TRY_SET_STATE presses it.
+  const PLAY_SELECTORS = {
+    VK: [
+      ".audio_page_player_play",
+      ".top_audio_player_play",
+      'button[aria-label*="Воспроизвести"]',
+      'button[aria-label*="Пауза"]',
+      '[data-testid*="audio-player-play"]',
+      '[class*="AudioMix"] button',
+      '[class*="vkmix"] button',
+      ".audio_row_play_btn",
+    ],
+    "Yandex Music": [
+      '[class*="PlayerBar"] button[aria-label*="Пауза"]',
+      '[class*="PlayerBar"] button[aria-label*="Воспроизвести"]',
+      '[class*="PlayerBar"] button[aria-label*="Pause"]',
+      '[class*="PlayerBar"] button[aria-label*="Play"]',
+      ".player-controls__btn_play",
+      'button[aria-label*="Моя волна"]',
+    ],
+    "YouTube Music": ["#play-pause-button", 'ytmusic-player-bar button[aria-label*="Pause"]', 'ytmusic-player-bar button[aria-label*="Play"]'],
+    Spotify: ['button[data-testid="control-button-playpause"]', '[data-testid="play-button"]'],
+    SoundCloud: [".playControls__play", ".playControl"],
+    YouTube: [".ytp-play-button"],
+  };
+
+  function findPlayButton() {
+    const selectors = PLAY_SELECTORS[SITE] || [];
+    return queryFirst(selectors, true) || queryFirst(selectors, false);
   }
 
   function findLikeButton() {
@@ -131,6 +178,12 @@
       return queryFirst([
         ".playbackSoundBadge__like",
         ".playControls button.sc-button-like",
+      ]);
+    }
+    if (SITE === "YouTube") {
+      return queryFirst([
+        "ytd-watch-metadata like-button-view-model button",
+        "ytd-watch-metadata #segmented-like-button button",
       ]);
     }
     return null;
@@ -218,6 +271,19 @@
     return null;
   }
 
+  // The largest picture Astra can draw. Its island decodes PNG, JPEG and
+  // WebP, not AVIF: a YouTube video whose last artwork entry was AVIF showed
+  // no cover at all (the owner, 2026-12-07).
+  function pickArtwork(meta) {
+    const list = meta && Array.isArray(meta.artwork) ? meta.artwork : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const src = list[i].src || "";
+      const type = (list[i].type || "").toLowerCase();
+      if (src && !type.includes("avif") && !/\.avif([?#]|$)/i.test(src)) return src;
+    }
+    return "";
+  }
+
   function readState() {
     const audio = findAudio();
     const meta = navigator.mediaSession && navigator.mediaSession.metadata;
@@ -225,10 +291,7 @@
     let title = (meta && meta.title) || "";
     let artist = (meta && meta.artist) || "";
     let album = (meta && meta.album) || "";
-    let cover = "";
-    if (meta && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-      cover = meta.artwork[meta.artwork.length - 1].src || "";
-    }
+    let cover = pickArtwork(meta);
 
     if (SITE === "VK") {
       if (!title) {
@@ -296,6 +359,20 @@
         const a = document.querySelector(".playbackSoundBadge__lightLink");
         if (a) artist = (a.getAttribute("title") || a.textContent || "").trim();
       }
+    } else if (SITE === "YouTube") {
+      // A video's own page: its title, its channel, its thumbnail.
+      if (!title) {
+        const t = document.querySelector("ytd-watch-metadata h1 yt-formatted-string, ytd-watch-metadata h1");
+        if (t) title = t.textContent.trim();
+      }
+      if (!artist) {
+        const a = document.querySelector("ytd-watch-metadata ytd-channel-name a, #owner ytd-channel-name a");
+        if (a) artist = a.textContent.trim();
+      }
+      // The video's own thumbnail, always a JPEG: what the page lists as
+      // artwork may be a format Astra cannot draw.
+      const id = new URLSearchParams(location.search || "").get("v");
+      if (id) cover = `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`;
     }
 
     let state = 2;
@@ -325,6 +402,14 @@
     } else if (title) {
       state = 1;
     }
+    if (state === 0 && neverLoaded(audio)) state = 1;
+
+    // The page itself says it is paused: Chrome's "audible" flag, which stays
+    // on for about two seconds after the sound stops, must not outvote it.
+    const pausedSure =
+      state !== 0 &&
+      ((navigator.mediaSession && navigator.mediaSession.playbackState === "paused") ||
+        ((SITE === "YouTube" || SITE === "YouTube Music") && Boolean(audio && audio.paused)));
 
     const duration = audio && Number.isFinite(audio.duration) ? Math.floor(audio.duration) : 0;
     const position = audio && Number.isFinite(audio.currentTime) ? Math.floor(audio.currentTime) : 0;
@@ -349,6 +434,7 @@
       album,
       cover,
       state,
+      pausedSure,
       position,
       duration,
       volume,
@@ -389,30 +475,7 @@
 
     if (command === "TRY_SET_STATE") {
       const wantPlay = arg === "0" || arg === "PLAYING";
-      const playSelectorsBySite = {
-        VK: [
-          ".audio_page_player_play",
-          ".top_audio_player_play",
-          'button[aria-label*="Воспроизвести"]',
-          'button[aria-label*="Пауза"]',
-          '[data-testid*="audio-player-play"]',
-          '[class*="AudioMix"] button',
-          '[class*="vkmix"] button',
-          ".audio_row_play_btn",
-        ],
-        "Yandex Music": [
-          '[class*="PlayerBar"] button[aria-label*="Пауза"]',
-          '[class*="PlayerBar"] button[aria-label*="Воспроизвести"]',
-          '[class*="PlayerBar"] button[aria-label*="Pause"]',
-          '[class*="PlayerBar"] button[aria-label*="Play"]',
-          ".player-controls__btn_play",
-          'button[aria-label*="Моя волна"]',
-        ],
-        "YouTube Music": ["#play-pause-button", 'ytmusic-player-bar button[aria-label*="Pause"]', 'ytmusic-player-bar button[aria-label*="Play"]'],
-        Spotify: ['button[data-testid="control-button-playpause"]', '[data-testid="play-button"]'],
-        SoundCloud: [".playControls__play", ".playControl"],
-      };
-      const btn = queryFirst(playSelectorsBySite[SITE] || [], true) || queryFirst(playSelectorsBySite[SITE] || [], false);
+      const btn = findPlayButton();
       if (btn) {
         if (wantPlay !== isPlayButtonPlaying(btn)) btn.click();
         return true;
@@ -436,6 +499,7 @@
         '[data-testid="control-button-skip-forward"]',
         ".skipControl__next",
         ".playControls__next",
+        ".ytp-next-button",
         'button[aria-label*="Следующ"]',
         'button[aria-label*="Next"]',
       ]);
@@ -452,6 +516,7 @@
         '[data-testid="control-button-skip-back"]',
         ".skipControl__previous",
         ".playControls__prev",
+        ".ytp-prev-button",
         'button[aria-label*="Предыдущ"]',
         'button[aria-label*="Previous"]',
       ]);
@@ -503,6 +568,11 @@
   }
 
   function isMusicTabActive(data) {
+    // YouTube's other pages (home, search) play silent previews: a player is a
+    // video's page, or the miniplayer still playing a named video over them.
+    if (SITE === "YouTube") {
+      return /^\/(watch|shorts|live)\b/.test(location.pathname) || (data.state === 0 && Boolean(data.title));
+    }
     if (SITE !== "VK") return true;
     if (data.title || data.state !== 2) return true;
     if (/^\/(audio|audios|music)/i.test(location.pathname)) return true;
@@ -545,9 +615,27 @@
 
   chrome.runtime.onMessage.addListener(onMessage);
   const timer = setInterval(() => report(false), 1000);
+  // A play or a pause is told at once, not at the next tick (a background
+  // tab's timers may run late). Twice: the page updates its own state, its
+  // buttons and its media session a moment after the element's event.
+  const onMedia = () => {
+    setTimeout(() => report(false), 100);
+    setTimeout(() => report(false), 400);
+  };
+  const MEDIA_EVENTS = ["play", "playing", "pause", "ended"];
+  for (const kind of MEDIA_EVENTS) document.addEventListener(kind, onMedia, true);
+  // The first data of an element: from now on it may be told as playing, and
+  // its length is known.
+  const onLoaded = (event) => {
+    if (event.target instanceof HTMLMediaElement) loadedMedia.add(event.target);
+    onMedia();
+  };
+  document.addEventListener("loadedmetadata", onLoaded, true);
 
   window.__astraMusicBridgeCleanup = () => {
     clearInterval(timer);
+    for (const kind of MEDIA_EVENTS) document.removeEventListener(kind, onMedia, true);
+    document.removeEventListener("loadedmetadata", onLoaded, true);
     chrome.runtime.onMessage.removeListener(onMessage);
   };
 

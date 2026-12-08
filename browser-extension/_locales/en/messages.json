@@ -1,0 +1,15 @@
+{
+  "extDescription": {
+    "message": "Lets the Astra desktop assistant see and control music tabs: VK, Yandex Music, YouTube Music, YouTube, Spotify, SoundCloud."
+  },
+  "statusConnecting": { "message": "Connecting…" },
+  "statusConnected": { "message": "Connected to Astra (6420)" },
+  "statusWaiting": { "message": "Waiting for Astra (6420)…" },
+  "noTabs": { "message": "No music tabs found" },
+  "readyToPlay": { "message": "Ready to play" },
+  "reconnect": { "message": "Reconnect" },
+  "privacyNote": {
+    "message": "This extension reads what is playing on music websites and passes it only to Astra on this computer."
+  },
+  "privacyLink": { "message": "Privacy policy" }
+}

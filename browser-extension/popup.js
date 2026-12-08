@@ -1,17 +1,21 @@
+const t = (key) => chrome.i18n.getMessage(key) || key;
+document.documentElement.lang = chrome.i18n.getUILanguage();
+for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+
 const statusEl = document.getElementById("status");
 const listEl = document.getElementById("list");
 const reconnectBtn = document.getElementById("reconnect");
 
 function render(data) {
   if (!data) return;
-  statusEl.textContent = data.connected ? "Подключено к Astra (6420)" : "Ожидание Astra (6420)…";
+  statusEl.textContent = t(data.connected ? "statusConnected" : "statusWaiting");
   statusEl.className = `status ${data.connected ? "ok" : "off"}`;
 
   listEl.innerHTML = "";
   if (!data.players || data.players.length === 0) {
     const empty = document.createElement("div");
     empty.className = "track";
-    empty.textContent = "Музыкальные вкладки не найдены";
+    empty.textContent = t("noTabs");
     listEl.appendChild(empty);
     return;
   }
@@ -24,7 +28,7 @@ function render(data) {
     site.textContent = p.name;
     const track = document.createElement("div");
     track.className = "track";
-    track.textContent = [p.artist, p.title].filter(Boolean).join(" — ") || "Готово к запуску";
+    track.textContent = [p.artist, p.title].filter(Boolean).join(" — ") || t("readyToPlay");
     item.append(site, track);
     listEl.appendChild(item);
   }

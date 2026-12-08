@@ -422,10 +422,9 @@ def _write_install_page(target: Path) -> Path:
 
 def sync_extension_files(target: Path) -> None:
     source = _source_dir()
-    target.mkdir(parents=True, exist_ok=True)
-    for item in source.iterdir():
-        if item.is_file():
-            shutil.copy2(item, target / item.name)
+    # The extension has folders (_locales, icons): Chrome refuses one whose
+    # manifest names a default locale it cannot find.
+    shutil.copytree(source, target, dirs_exist_ok=True)
 
 
 def install_extension() -> Path:

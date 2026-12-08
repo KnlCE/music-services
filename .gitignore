@@ -13,3 +13,6 @@ ui/app.js
 ui/App.js
 .ruff_cache/
 test-results.xml
+
+# The store zip (tools/pack_extension.py)
+dist/

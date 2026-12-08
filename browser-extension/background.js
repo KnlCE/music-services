@@ -106,6 +106,10 @@ function connect() {
 
   socket.addEventListener("open", () => {
     connected = true;
+    // Tells the plugin this is Astra's own bridge: it then reads this browser's
+    // tabs from here alone, and no longer hears the official WebNowPlaying
+    // extension in the same browser.
+    sendFrame("ASTRA_BRIDGE " + chrome.runtime.getManifest().version);
     reconnectDelayMs = 2000;
     if (keepaliveTimer) clearInterval(keepaliveTimer);
     keepaliveTimer = setInterval(() => {
@@ -140,6 +144,7 @@ function detectSiteFromUrl(rawUrl) {
   if (!rawUrl) return null;
   try {
     const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return null;
     const host = u.hostname.toLowerCase();
     if (host === "vk.com" || host === "vk.ru" || host.endsWith(".vk.com") || host.endsWith(".vk.ru")) {
       return { site: "VK", service: "vk", path: u.pathname };
@@ -156,12 +161,122 @@ function detectSiteFromUrl(rawUrl) {
     if (host === "soundcloud.com") {
       return { site: "SoundCloud", service: "soundcloud", path: u.pathname };
     }
+    if (host === "www.youtube.com" || host === "youtube.com") {
+      return { site: "YouTube", service: "youtube", path: u.pathname };
+    }
   } catch {}
   return null;
 }
 
+// The bridge acts only on a page of a site it serves, over https. Whatever
+// sends it commands on 127.0.0.1 — Astra, or any program holding the port
+// while Astra is not running — cannot make it open, read, click in or debug
+// another page, nor make a click carry a tab off these sites.
+function isServicePage(tab) {
+  if (!tab || !detectSiteFromUrl(tab.url || "")) return false;
+  return !tab.pendingUrl || Boolean(detectSiteFromUrl(tab.pendingUrl));
+}
+
+async function isServiceTab(tabId) {
+  try {
+    return isServicePage(await chrome.tabs.get(tabId));
+  } catch {
+    return false;
+  }
+}
+
+// VK is a whole social network: only its music pages may be read, or clicked by text.
+const VK_MUSIC_PATH = new RegExp("^/(music|audio|artist)");
+
+function isMusicPage(tab, service) {
+  if (!isServicePage(tab)) return false;
+  const info = detectSiteFromUrl(tab.url);
+  if (service && info.service !== service) return false;
+  return info.service !== "vk" || VK_MUSIC_PATH.test(info.path);
+}
+
+async function isMusicTab(tabId, service = "") {
+  try {
+    return isMusicPage(await chrome.tabs.get(tabId), service);
+  } catch {
+    return false;
+  }
+}
+
+// Tabs the debugger is attached to, each with its main frame's id.
+const debuggerTabs = new Map();
+// Tabs a debugged page opened, until their first address is known.
+const openedByDebuggedTab = new Set();
+
+// The one way the bridge attaches Chrome's debugger: to a music page only. While
+// attached, the page's own frame cannot navigate off the music sites.
+async function attachDebugger(target) {
+  if (!(await isServiceTab(target.tabId))) throw new Error("not a music page");
+  listenToDebugger();
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree");
+    debuggerTabs.set(target.tabId, tree.frameTree.frame.id);
+    await chrome.debugger.sendCommand(target, "Fetch.enable", {
+      patterns: [{ resourceType: "Document", requestStage: "Request" }],
+    });
+  } catch (error) {
+    await detachDebugger(target);
+    throw error;
+  }
+}
+
+async function detachDebugger(target) {
+  debuggerTabs.delete(target.tabId);
+  await chrome.debugger.detach(target).catch(() => {});
+}
+
+function onDebuggerEvent(source, method, params) {
+  if (method !== "Fetch.requestPaused" || !debuggerTabs.has(source.tabId)) return;
+  // "Aborted" cancels the navigation and keeps the music page (measured
+  // 2026-12-08); any other failure would leave Chrome's error page in the tab.
+  const leaves = params.frameId === debuggerTabs.get(source.tabId) && !detectSiteFromUrl(params.request.url);
+  const reply = leaves
+    ? chrome.debugger.sendCommand(source, "Fetch.failRequest", { requestId: params.requestId, errorReason: "Aborted" })
+    : chrome.debugger.sendCommand(source, "Fetch.continueRequest", { requestId: params.requestId });
+  reply.catch(() => {});
+}
+
+// Without the debugger permission chrome.debugger does not exist, and a
+// listener added at start would stop the whole worker; with it granted later,
+// the first attach adds them.
+let debuggerListened = false;
+function listenToDebugger() {
+  if (debuggerListened || !chrome.debugger) return;
+  debuggerListened = true;
+  chrome.debugger.onEvent.addListener(onDebuggerEvent);
+  chrome.debugger.onDetach.addListener((source) => debuggerTabs.delete(source.tabId));
+}
+listenToDebugger();
+
+// A tab a debugged page opens (a link with target=_blank) is closed when it
+// leads off the music sites.
+function closeIfOffSite(tabId, url) {
+  if (!url) return;
+  openedByDebuggedTab.delete(tabId);
+  if (!detectSiteFromUrl(url)) chrome.tabs.remove(tabId).catch(() => {});
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id == null || tab.openerTabId == null || !debuggerTabs.has(tab.openerTabId)) return;
+  openedByDebuggedTab.add(tab.id);
+  setTimeout(() => openedByDebuggedTab.delete(tab.id), 10000);
+  closeIfOffSite(tab.id, tab.pendingUrl || tab.url);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (openedByDebuggedTab.has(tabId)) closeIfOffSite(tabId, changeInfo.url);
+});
+
 function isLikelyMusicTab(tab, info) {
   if (!info) return false;
+  // A video's page, or a tab playing out loud (the miniplayer over the home page).
+  if (info.site === "YouTube") return Boolean(tab.audible) || /^\/(watch|shorts|live)\b/.test(info.path || "");
   if (info.site !== "VK") return true;
   if (tab.audible) return true;
   return /^\/(audio|audios|music)/i.test(info.path || "");
@@ -171,8 +286,15 @@ function cleanTabTitle(rawTitle, site) {
   const title = (rawTitle || "").trim();
   if (!title) return site;
   return title
-    .replace(/\s*[-|—]\s*(YouTube Music|Spotify|SoundCloud|Яндекс Музыка|Yandex Music|ВКонтакте|VK).*$/i, "")
+    .replace(/\s*[-|—]\s*(YouTube Music|YouTube|Spotify|SoundCloud|Яндекс Музыка|Yandex Music|ВКонтакте|VK).*$/i, "")
     .trim() || site;
+}
+
+// An audible tab plays, unless its page says for sure it is paused: Chrome
+// keeps "audible" on for about two seconds after the sound stops, so every
+// pause reached Astra ~2.5 s late (the owner's trace, 2026-12-07).
+function audibleState(tab, data) {
+  return tab.audible && !data.pausedSure ? { ...data, state: 0 } : data;
 }
 
 function upsertPlayer(tabId, data) {
@@ -242,7 +364,7 @@ async function scanExistingTabs() {
         const resp = await sendMessageWithInject(tab.id, { type: "REQUEST_STATE" });
         if (resp && resp.stateData) {
           openMusicIds.add(tab.id);
-          const stateData = tab.audible ? { ...resp.stateData, state: 0 } : resp.stateData;
+          const stateData = audibleState(tab, resp.stateData);
           upsertPlayer(tab.id, stateData);
         } else if (isMusic) {
           openMusicIds.add(tab.id);
@@ -370,6 +492,15 @@ async function runMainWorldAction(tabId, command, arg) {
             }
           }
         }
+
+        // A skip presses what the page gave the browser's media keys (page-media.js),
+        // as Chrome's own controls do, but in this tab. On YouTube Music the content
+        // script found no button to click and neither its player's API answered:
+        // every skip Astra asked for was refused (the owner, 2026-12-08).
+        const mediaAction = { TRY_SKIP_NEXT: "nexttrack", TRY_SKIP_PREVIOUS: "previoustrack" }[cmd];
+        if (mediaAction && typeof window.__astraMediaAction === "function" && window.__astraMediaAction(mediaAction)) {
+          return true;
+        }
         return false;
       },
     });
@@ -388,11 +519,60 @@ async function disableBackgroundFocus(target) {
   await chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
 }
 
+// Chrome holds back the media of a tab nobody has looked at yet (one restored
+// with the browser, one opened in the background) while the page already
+// shows «pause»: its element is not paused and has no data.
+async function mediaHeldBack(tabId) {
+  if (!chrome.scripting) return false;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => Array.from(document.querySelectorAll("audio, video")).some((m) => !m.paused && m.readyState === 0),
+    });
+    return Boolean(results && results[0] && results[0].result);
+  } catch {
+    return false;
+  }
+}
+
+// Shows such a tab to Chrome until its media has data: that alone starts it,
+// and a click on the page's button would then land on «pause». Answers
+// whether it plays afterwards.
+async function wakeHeldBackMedia(tabId, timeoutMs = 2000) {
+  if (!chrome.debugger) return false;
+  const target = { tabId };
+  try {
+    await attachDebugger(target);
+  } catch {
+    return false;
+  }
+  const anyMedia = (test) =>
+    chrome.debugger
+      .sendCommand(target, "Runtime.evaluate", {
+        returnByValue: true,
+        expression: `Array.from(document.querySelectorAll("audio, video")).some((m) => ${test})`,
+      })
+      .then((res) => Boolean(res && res.result && res.result.value))
+      .catch(() => false);
+  try {
+    await enableBackgroundFocus(target);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && !(await anyMedia("m.readyState > 0"))) await sleep(100);
+    await sleep(300);
+    return await anyMedia("!m.paused && m.readyState > 0");
+  } catch {
+    return false;
+  } finally {
+    await disableBackgroundFocus(target);
+    await detachDebugger(target);
+  }
+}
+
 async function trustedClickByEvaluator(tabId, evalExpression) {
   if (!chrome.debugger) return { ok: false, data: null };
   const target = { tabId };
   try {
-    await chrome.debugger.attach(target, "1.3");
+    await attachDebugger(target);
   } catch {
     return { ok: false, data: null };
   }
@@ -482,7 +662,7 @@ async function trustedClickByEvaluator(tabId, evalExpression) {
     return { ok: false, data: null };
   } finally {
     await disableBackgroundFocus(target);
-    await chrome.debugger.detach(target).catch(() => {});
+    await detachDebugger(target);
   }
 }
 
@@ -1027,10 +1207,10 @@ async function findServiceTabId(service, preferredTabId = null) {
   if (preferredTabId != null) {
     try {
       const existing = await chrome.tabs.get(preferredTabId);
-      if (existing && existing.id != null) return existing.id;
+      if (existing && existing.id != null && isServicePage(existing)) return existing.id;
     } catch {}
   }
-  const targetSite = SERVICE_TO_SITE[service];
+  const targetSite = Object.hasOwn(SERVICE_TO_SITE, service) ? SERVICE_TO_SITE[service] : null;
   if (targetSite) {
     const tabs = await chrome.tabs.query({});
     const found = tabs.find((t) => {
@@ -1049,7 +1229,7 @@ async function handleScanPage(payload) {
   const query = (payload && payload.query) || "";
   const limit = Math.max(1, Math.min(20, Number(payload && payload.limit) || 10));
   const tabId = await findServiceTabId(service, payload ? payload.tabId : null);
-  if (tabId == null || !chrome.scripting) {
+  if (tabId == null || !chrome.scripting || !(await isMusicTab(tabId, service))) {
     sendFrame(`SCAN_RESULT ${reqId} []`);
     return;
   }
@@ -1187,9 +1367,10 @@ async function handleScanPage(payload) {
 
 async function trustedHoverAndClickCard(tabId, variants) {
   if (!chrome.debugger || !variants || !variants.length) return { ok: false, directPlay: false, openedCard: false };
+  if (!(await isMusicTab(tabId))) return { ok: false, directPlay: false, openedCard: false };
   const target = { tabId };
   try {
-    await chrome.debugger.attach(target, "1.3");
+    await attachDebugger(target);
   } catch {
     return { ok: false, directPlay: false, openedCard: false };
   }
@@ -1522,7 +1703,7 @@ async function trustedHoverAndClickCard(tabId, variants) {
     return { ok: false, directPlay: false, openedCard: false };
   } finally {
     await disableBackgroundFocus(target);
-    await chrome.debugger.detach(target).catch(() => {});
+    await detachDebugger(target);
   }
 }
 
@@ -1555,8 +1736,10 @@ async function waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, timeout
 
 async function runPlayAction(payload) {
   const service = payload.service || "vk";
+  if (!Object.hasOwn(SERVICE_TO_SITE, service)) return null;
   const action = payload.action || "open";
   const query = payload.query || "";
+  if (payload.url && detectSiteFromUrl(payload.url)?.service !== service) return null;
   const url = payload.url || "https://vk.ru/music";
 
   let previousTabId = null;
@@ -1837,10 +2020,10 @@ async function handleServerMessage(raw) {
 
   if (raw.startsWith("OPEN_URL ")) {
     const url = raw.slice("OPEN_URL ".length).trim();
-    if (url) {
-      const info = detectSiteFromUrl(url);
+    const info = detectSiteFromUrl(url);
+    if (info && Object.hasOwn(SERVICE_TO_SITE, info.service)) {
       runPlayAction({
-        service: info ? info.service : "vk",
+        service: info.service,
         action: "open",
         query: "",
         url,
@@ -1857,7 +2040,7 @@ async function handleServerMessage(raw) {
   const command = parts[2];
   const arg = parts.slice(3).join(" ");
 
-  if (!Number.isFinite(tabId)) {
+  if (!Number.isFinite(tabId) || !(await isServiceTab(tabId))) {
     sendFrame(`3 ${eventId} 2`);
     return;
   }
@@ -1873,8 +2056,13 @@ async function handleServerMessage(raw) {
   let ok = false;
   const wantPlay = (command === "0" || command === "TRY_SET_STATE") && (arg === "0" || arg === "PLAYING");
   if (wantPlay && !(await hasUserActivation(tabId))) {
-    const res = await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
-    ok = res.ok;
+    // Held-back media needs only to be shown; a page that paused it again once
+    // it had data still gets its play button.
+    ok = (await mediaHeldBack(tabId)) && (await wakeHeldBackMedia(tabId));
+    if (!ok) {
+      const res = await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
+      ok = res.ok;
+    }
   }
   if (!ok) {
     ok = await runMainWorldAction(tabId, command, arg);
@@ -1921,7 +2109,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "PLAYER_STATE" && sender.tab && sender.tab.id != null) {
-    const stateData = sender.tab.audible ? { ...msg, state: 0 } : msg;
+    const stateData = audibleState(sender.tab, msg);
     upsertPlayer(sender.tab.id, stateData);
     sendResponse({ ok: true });
     return true;
