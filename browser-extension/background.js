@@ -413,6 +413,55 @@ async function disableBackgroundFocus(target) {
   await chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
 }
 
+// Chrome holds back the media of a tab nobody has looked at yet (one restored
+// with the browser, one opened in the background) while the page already
+// shows «pause»: its element is not paused and has no data.
+async function mediaHeldBack(tabId) {
+  if (!chrome.scripting) return false;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => Array.from(document.querySelectorAll("audio, video")).some((m) => !m.paused && m.readyState === 0),
+    });
+    return Boolean(results && results[0] && results[0].result);
+  } catch {
+    return false;
+  }
+}
+
+// Shows such a tab to Chrome until its media has data: that alone starts it,
+// and a click on the page's button would then land on «pause». Answers
+// whether it plays afterwards.
+async function wakeHeldBackMedia(tabId, timeoutMs = 2000) {
+  if (!chrome.debugger) return false;
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+  } catch {
+    return false;
+  }
+  const anyMedia = (test) =>
+    chrome.debugger
+      .sendCommand(target, "Runtime.evaluate", {
+        returnByValue: true,
+        expression: `Array.from(document.querySelectorAll("audio, video")).some((m) => ${test})`,
+      })
+      .then((res) => Boolean(res && res.result && res.result.value))
+      .catch(() => false);
+  try {
+    await enableBackgroundFocus(target);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && !(await anyMedia("m.readyState > 0"))) await sleep(100);
+    await sleep(300);
+    return await anyMedia("!m.paused && m.readyState > 0");
+  } catch {
+    return false;
+  } finally {
+    await disableBackgroundFocus(target);
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
 async function trustedClickByEvaluator(tabId, evalExpression) {
   if (!chrome.debugger) return { ok: false, data: null };
   const target = { tabId };
@@ -1898,8 +1947,13 @@ async function handleServerMessage(raw) {
   let ok = false;
   const wantPlay = (command === "0" || command === "TRY_SET_STATE") && (arg === "0" || arg === "PLAYING");
   if (wantPlay && !(await hasUserActivation(tabId))) {
-    const res = await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
-    ok = res.ok;
+    // Held-back media needs only to be shown; a page that paused it again once
+    // it had data still gets its play button.
+    ok = (await mediaHeldBack(tabId)) && (await wakeHeldBackMedia(tabId));
+    if (!ok) {
+      const res = await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
+      ok = res.ok;
+    }
   }
   if (!ok) {
     ok = await runMainWorldAction(tabId, command, arg);

@@ -54,6 +54,20 @@
     return playing || list.find((el) => el.duration > 0) || list[0] || null;
   }
 
+  // Media that never had any data is not playing, whatever the page's button
+  // and media session say. Chrome holds back the load in a tab nobody has
+  // looked at yet (one restored with the browser, one opened in the
+  // background) while the page already shows «pause»; it starts once the tab
+  // is shown or a press from Astra wakes it (background.js,
+  // enableBackgroundFocus). An element that once had data stays trusted: a new
+  // track empties it for a moment.
+  const loadedMedia = new WeakSet();
+  function neverLoaded(el) {
+    if (!el) return false;
+    if (el.readyState > 0) loadedMedia.add(el);
+    return !loadedMedia.has(el);
+  }
+
   // The site's play/pause button: readState() reads the state from it and
   // TRY_SET_STATE presses it.
   const PLAY_SELECTORS = {
@@ -388,6 +402,7 @@
     } else if (title) {
       state = 1;
     }
+    if (state === 0 && neverLoaded(audio)) state = 1;
 
     // The page itself says it is paused: Chrome's "audible" flag, which stays
     // on for about two seconds after the sound stops, must not outvote it.
@@ -609,10 +624,18 @@
   };
   const MEDIA_EVENTS = ["play", "playing", "pause", "ended"];
   for (const kind of MEDIA_EVENTS) document.addEventListener(kind, onMedia, true);
+  // The first data of an element: from now on it may be told as playing, and
+  // its length is known.
+  const onLoaded = (event) => {
+    if (event.target instanceof HTMLMediaElement) loadedMedia.add(event.target);
+    onMedia();
+  };
+  document.addEventListener("loadedmetadata", onLoaded, true);
 
   window.__astraMusicBridgeCleanup = () => {
     clearInterval(timer);
     for (const kind of MEDIA_EVENTS) document.removeEventListener(kind, onMedia, true);
+    document.removeEventListener("loadedmetadata", onLoaded, true);
     chrome.runtime.onMessage.removeListener(onMessage);
   };
 
