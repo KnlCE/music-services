@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "Lets the Astra desktop assistant see and control music tabs: VK, Yandex Music, YouTube Music, YouTube, Spotify, SoundCloud."
+    "message": "Lets the Astra desktop assistant see and control the music playing in your browser tabs."
   },
   "statusConnecting": { "message": "Connecting…" },
   "statusConnected": { "message": "Connected to Astra (6420)" },

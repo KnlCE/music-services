@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "Даёт ассистенту Astra видеть музыкальные вкладки и управлять ими: VK, Яндекс Музыка, YouTube Music, YouTube, Spotify, SoundCloud."
+    "message": "Даёт ассистенту Astra видеть музыку во вкладках браузера и управлять ею."
   },
   "statusConnecting": { "message": "Подключение…" },
   "statusConnected": { "message": "Подключено к Astra (6420)" },
