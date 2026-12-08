@@ -212,6 +212,7 @@ const openedByDebuggedTab = new Set();
 // attached, the page's own frame cannot navigate off the music sites.
 async function attachDebugger(target) {
   if (!(await isServiceTab(target.tabId))) throw new Error("not a music page");
+  listenToDebugger();
   await chrome.debugger.attach(target, "1.3");
   try {
     const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree");
@@ -230,7 +231,7 @@ async function detachDebugger(target) {
   await chrome.debugger.detach(target).catch(() => {});
 }
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+function onDebuggerEvent(source, method, params) {
   if (method !== "Fetch.requestPaused" || !debuggerTabs.has(source.tabId)) return;
   // "Aborted" cancels the navigation and keeps the music page (measured
   // 2026-12-08); any other failure would leave Chrome's error page in the tab.
@@ -239,11 +240,19 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     ? chrome.debugger.sendCommand(source, "Fetch.failRequest", { requestId: params.requestId, errorReason: "Aborted" })
     : chrome.debugger.sendCommand(source, "Fetch.continueRequest", { requestId: params.requestId });
   reply.catch(() => {});
-});
+}
 
-chrome.debugger.onDetach.addListener((source) => {
-  debuggerTabs.delete(source.tabId);
-});
+// Without the debugger permission chrome.debugger does not exist, and a
+// listener added at start would stop the whole worker; with it granted later,
+// the first attach adds them.
+let debuggerListened = false;
+function listenToDebugger() {
+  if (debuggerListened || !chrome.debugger) return;
+  debuggerListened = true;
+  chrome.debugger.onEvent.addListener(onDebuggerEvent);
+  chrome.debugger.onDetach.addListener((source) => debuggerTabs.delete(source.tabId));
+}
+listenToDebugger();
 
 // A tab a debugged page opens (a link with target=_blank) is closed when it
 // leads off the music sites.
