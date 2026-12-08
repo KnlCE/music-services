@@ -17,7 +17,8 @@ extension talks to this plugin, so the description says the plugin is needed. Dr
 - **Language:** English; add Russian as a second language with the Russian description below
 - **Homepage:** https://astra.minice.ai · **Support:** contact@minice.ai
 - **Icon:** `browser-extension/icons/icon-128.png`
-- **Screenshots:** `store/screenshots/*.png`, 1280×800
+- **Screenshots:** `store/screenshots/1-*.png` and `2-*.png`, 1280×800 (`-en` for the English listing, `-ru` for the Russian)
+- **Small promo tile:** `store/screenshots/promo-small-440x280.png`
 
 ### Description — English
 
