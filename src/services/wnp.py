@@ -812,7 +812,13 @@ class WebNowPlayingAdapter(Adapter):
             "url": url,
             "tabId": existing_tab_id,
         }
-        log.info("wnp: play_action service=%s action=%s query=%r tab=%s", target_service, action, action_query, existing_tab_id)
+        log.info(
+            "wnp: play_action service=%s action=%s query_chars=%d tab=%s",
+            target_service,
+            action,
+            len(action_query or ""),
+            existing_tab_id,
+        )
         await conn.socket.send(f"PLAY_ACTION {json.dumps(payload, ensure_ascii=False)}")
         return Item(
             ref=f"wnp:{action}:{target_service}",

@@ -296,8 +296,8 @@ class MusicServices(Plugin):
 
     async def music_play(self, request):
         log.info(
-            "music_play: query=%r item_ref=%r kind=%r service_id=%r session_key=%r",
-            request.query,
+            "music_play: query_chars=%d item_ref=%r kind=%r service_id=%r session_key=%r",
+            len(request.query or ""),
             request.item_ref,
             request.kind,
             request.service_id,
