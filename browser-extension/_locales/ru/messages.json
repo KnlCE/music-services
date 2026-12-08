@@ -1,0 +1,15 @@
+{
+  "extDescription": {
+    "message": "Даёт ассистенту Astra видеть музыкальные вкладки и управлять ими: VK, Яндекс Музыка, YouTube Music, YouTube, Spotify, SoundCloud."
+  },
+  "statusConnecting": { "message": "Подключение…" },
+  "statusConnected": { "message": "Подключено к Astra (6420)" },
+  "statusWaiting": { "message": "Ожидание Astra (6420)…" },
+  "noTabs": { "message": "Музыкальные вкладки не найдены" },
+  "readyToPlay": { "message": "Готово к запуску" },
+  "reconnect": { "message": "Переподключить" },
+  "privacyNote": {
+    "message": "Расширение читает на музыкальных сайтах, что играет, и передаёт это только Astra на этом компьютере."
+  },
+  "privacyLink": { "message": "Политика конфиденциальности" }
+}

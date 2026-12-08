@@ -1,8 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Astra Music Bridge",
-  "version": "0.3.19",
-  "description": "Connects browser music tabs (VK Music, Yandex Music, YouTube Music, Spotify, SoundCloud) and YouTube videos to Astra.",
+  "version": "0.3.20",
+  "description": "__MSG_extDescription__",
+  "default_locale": "en",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "homepage_url": "https://minice.ai",
   "permissions": [
     "tabs",
     "alarms",
@@ -65,6 +73,10 @@
   ],
   "action": {
     "default_title": "Astra Music Bridge",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
   }
 }
