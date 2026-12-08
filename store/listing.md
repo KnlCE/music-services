@@ -6,9 +6,12 @@ answers under "Privacy practices" are the legal review's of 2026-12-08
 (`C:/Workspace/legal/matters/2026-12-08-music-bridge-extension-privacy/texts.md`, section 4): change them only
 together with that review.
 
-**Name the sites once per language.** The store refused 0.3.20 on 2026-12-08 for keyword spam
-(«Yellow Argon»): the list of sites stood in the manifest's summary, in the description and again in the
-disclaimer. Now the summary names no site, the description names them once, and the disclaimer names none.
+**Name no site in the summary or the description.** The store refused the listing twice on 2026-12-08
+for keyword spam («Yellow Argon»): first for the list of sites in the summary, the description and the
+disclaimer, then (with 0.3.21) for the one remaining line «Supported sites: VK, Yandex Music, …». The
+description now says «the music websites it supports (the policy lists them)»; the policy page names them
+by domain. The single-purpose and permission fields below are for the store's reviewers, not the public
+listing, and still name the sites.
 
 **Until Astra serves the bridge itself** (plan `docs/arcs/BROWSER_BRIDGE_PLAN.md` in Astra, part B), the
 extension talks to this plugin, so the description says the plugin is needed. Drop that line once part B ships.
@@ -31,13 +34,11 @@ Astra Music Bridge connects the music in your browser to Astra, the desktop assi
 
 Astra sees each music tab on its own: the track, its cover, playing or paused. It shows them in its player, in the island at the top of the screen and on your phone, and its buttons act on that exact tab: pause, next, previous, like.
 
-Supported sites: VK, Yandex Music, YouTube Music, YouTube, Spotify and SoundCloud.
-
 Needs Astra with its Music Services plugin on the same computer: https://astra.minice.ai. Without Astra the extension does nothing.
 
-Privacy. The extension reads what is playing only on these six websites and passes it only to Astra on this computer, over a local connection. It sends nothing to the internet, keeps nothing on disk and has no analytics. Policy: https://minice.ai/music-bridge/privacy
+Privacy. The extension reads what is playing only on the music websites it supports (the policy lists them) and passes it only to Astra on this computer, over a local connection. It sends nothing to the internet, keeps nothing on disk and has no analytics. Policy: https://minice.ai/music-bridge/privacy
 
-Why it asks to use the debugger: music websites start sound only after a real click. For a second or two, only on the music pages of these websites, the extension uses the browser's debugging interface to press play the way a person does, and to let a tab in the background start playing.
+Why it asks to use the debugger: music websites start sound only after a real click. For a second or two, only on the music pages of the supported websites, the extension uses the browser's debugging interface to press play the way a person does, and to let a tab in the background start playing.
 
 Astra Music Bridge is an independent extension: it is not affiliated with or endorsed by the music services it works with. It works only together with the Astra desktop app and sends nothing to the internet.
 ```
@@ -49,13 +50,11 @@ Astra Music Bridge связывает музыку в браузере с Astra 
 
 Astra видит каждую музыкальную вкладку отдельно: трек, обложку, играет он или на паузе. Она показывает это в своём плеере, в островке вверху экрана и на телефоне, а её кнопки работают именно с этой вкладкой: пауза, следующий, предыдущий, лайк.
 
-Поддерживаемые сайты: VK, Яндекс Музыка, YouTube Music, YouTube, Spotify и SoundCloud.
-
 Нужна Astra с плагином Music Services на этом же компьютере: https://knice.tech (российское издание) или https://astra.minice.ai. Без Astra расширение ничего не делает.
 
-Конфиденциальность. Расширение читает, что играет, только на этих шести сайтах и передаёт это только Astra на этом компьютере через локальное соединение. В интернет оно ничего не отправляет, на диск ничего не пишет, аналитики нет. Политика: https://minice.ai/music-bridge/privacy
+Конфиденциальность. Расширение читает, что играет, только на музыкальных сайтах, которые оно поддерживает (их список — в политике), и передаёт это только Astra на этом компьютере через локальное соединение. В интернет оно ничего не отправляет, на диск ничего не пишет, аналитики нет. Политика: https://minice.ai/music-bridge/privacy
 
-Зачем ему отладчик: музыкальные сайты включают звук только после настоящего нажатия. На секунду-две и только на музыкальных страницах этих сайтов расширение пользуется отладочным интерфейсом браузера, чтобы нажать «играть» так, как нажимает человек, и чтобы фоновая вкладка могла начать играть.
+Зачем ему отладчик: музыкальные сайты включают звук только после настоящего нажатия. На секунду-две и только на музыкальных страницах поддерживаемых сайтов расширение пользуется отладочным интерфейсом браузера, чтобы нажать «играть» так, как нажимает человек, и чтобы фоновая вкладка могла начать играть.
 
 Astra Music Bridge — независимое расширение: оно не связано с музыкальными сервисами, с которыми работает, и не одобрено ими. Оно работает только вместе с приложением Astra и ничего не отправляет в интернет.
 ```
