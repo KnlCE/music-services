@@ -51,7 +51,7 @@ const src = require('node:fs').readFileSync('browser-extension/content.js', 'utf
 const none = () => null;
 const g = {
   location: { hostname: process.argv[1], pathname: '/audio' },
-  document: { querySelector: none, querySelectorAll: () => [] },
+  document: { querySelector: none, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} },
   navigator: { mediaSession: { playbackState: 'playing', metadata: {
     title: 'Династия', artist: 'MADK1D', album: '', artwork: [{ src: 'https://example.com/cover.jpg' }],
   } } },
@@ -86,7 +86,7 @@ const src = require('node:fs').readFileSync('browser-extension/content.js', 'utf
 function state(pathname, search) {
   const g = {
     location: { hostname: 'www.youtube.com', pathname, search },
-    document: { querySelector: () => null, querySelectorAll: () => [] },
+    document: { querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} },
     navigator: { mediaSession: { playbackState: 'none', metadata: null } },
     setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
   };

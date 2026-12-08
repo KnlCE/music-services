@@ -144,6 +144,7 @@ function detectSiteFromUrl(rawUrl) {
   if (!rawUrl) return null;
   try {
     const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return null;
     const host = u.hostname.toLowerCase();
     if (host === "vk.com" || host === "vk.ru" || host.endsWith(".vk.com") || host.endsWith(".vk.ru")) {
       return { site: "VK", service: "vk", path: u.pathname };
@@ -166,6 +167,102 @@ function detectSiteFromUrl(rawUrl) {
   } catch {}
   return null;
 }
+
+// The bridge acts only on a page of a site it serves, over https. Whatever
+// sends it commands on 127.0.0.1 — Astra, or any program holding the port
+// while Astra is not running — cannot make it open, read, click in or debug
+// another page, nor make a click carry a tab off these sites.
+function isServicePage(tab) {
+  if (!tab || !detectSiteFromUrl(tab.url || "")) return false;
+  return !tab.pendingUrl || Boolean(detectSiteFromUrl(tab.pendingUrl));
+}
+
+async function isServiceTab(tabId) {
+  try {
+    return isServicePage(await chrome.tabs.get(tabId));
+  } catch {
+    return false;
+  }
+}
+
+// VK is a whole social network: only its music pages may be read, or clicked by text.
+const VK_MUSIC_PATH = new RegExp("^/(music|audio|artist)");
+
+function isMusicPage(tab, service) {
+  if (!isServicePage(tab)) return false;
+  const info = detectSiteFromUrl(tab.url);
+  if (service && info.service !== service) return false;
+  return info.service !== "vk" || VK_MUSIC_PATH.test(info.path);
+}
+
+async function isMusicTab(tabId, service = "") {
+  try {
+    return isMusicPage(await chrome.tabs.get(tabId), service);
+  } catch {
+    return false;
+  }
+}
+
+// Tabs the debugger is attached to, each with its main frame's id.
+const debuggerTabs = new Map();
+// Tabs a debugged page opened, until their first address is known.
+const openedByDebuggedTab = new Set();
+
+// The one way the bridge attaches Chrome's debugger: to a music page only. While
+// attached, the page's own frame cannot navigate off the music sites.
+async function attachDebugger(target) {
+  if (!(await isServiceTab(target.tabId))) throw new Error("not a music page");
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree");
+    debuggerTabs.set(target.tabId, tree.frameTree.frame.id);
+    await chrome.debugger.sendCommand(target, "Fetch.enable", {
+      patterns: [{ resourceType: "Document", requestStage: "Request" }],
+    });
+  } catch (error) {
+    await detachDebugger(target);
+    throw error;
+  }
+}
+
+async function detachDebugger(target) {
+  debuggerTabs.delete(target.tabId);
+  await chrome.debugger.detach(target).catch(() => {});
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method !== "Fetch.requestPaused" || !debuggerTabs.has(source.tabId)) return;
+  // "Aborted" cancels the navigation and keeps the music page (measured
+  // 2026-12-08); any other failure would leave Chrome's error page in the tab.
+  const leaves = params.frameId === debuggerTabs.get(source.tabId) && !detectSiteFromUrl(params.request.url);
+  const reply = leaves
+    ? chrome.debugger.sendCommand(source, "Fetch.failRequest", { requestId: params.requestId, errorReason: "Aborted" })
+    : chrome.debugger.sendCommand(source, "Fetch.continueRequest", { requestId: params.requestId });
+  reply.catch(() => {});
+});
+
+chrome.debugger.onDetach.addListener((source) => {
+  debuggerTabs.delete(source.tabId);
+});
+
+// A tab a debugged page opens (a link with target=_blank) is closed when it
+// leads off the music sites.
+function closeIfOffSite(tabId, url) {
+  if (!url) return;
+  openedByDebuggedTab.delete(tabId);
+  if (!detectSiteFromUrl(url)) chrome.tabs.remove(tabId).catch(() => {});
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id == null || tab.openerTabId == null || !debuggerTabs.has(tab.openerTabId)) return;
+  openedByDebuggedTab.add(tab.id);
+  setTimeout(() => openedByDebuggedTab.delete(tab.id), 10000);
+  closeIfOffSite(tab.id, tab.pendingUrl || tab.url);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (openedByDebuggedTab.has(tabId)) closeIfOffSite(tabId, changeInfo.url);
+});
 
 function isLikelyMusicTab(tab, info) {
   if (!info) return false;
@@ -436,7 +533,7 @@ async function wakeHeldBackMedia(tabId, timeoutMs = 2000) {
   if (!chrome.debugger) return false;
   const target = { tabId };
   try {
-    await chrome.debugger.attach(target, "1.3");
+    await attachDebugger(target);
   } catch {
     return false;
   }
@@ -458,7 +555,7 @@ async function wakeHeldBackMedia(tabId, timeoutMs = 2000) {
     return false;
   } finally {
     await disableBackgroundFocus(target);
-    await chrome.debugger.detach(target).catch(() => {});
+    await detachDebugger(target);
   }
 }
 
@@ -466,7 +563,7 @@ async function trustedClickByEvaluator(tabId, evalExpression) {
   if (!chrome.debugger) return { ok: false, data: null };
   const target = { tabId };
   try {
-    await chrome.debugger.attach(target, "1.3");
+    await attachDebugger(target);
   } catch {
     return { ok: false, data: null };
   }
@@ -556,7 +653,7 @@ async function trustedClickByEvaluator(tabId, evalExpression) {
     return { ok: false, data: null };
   } finally {
     await disableBackgroundFocus(target);
-    await chrome.debugger.detach(target).catch(() => {});
+    await detachDebugger(target);
   }
 }
 
@@ -1101,10 +1198,10 @@ async function findServiceTabId(service, preferredTabId = null) {
   if (preferredTabId != null) {
     try {
       const existing = await chrome.tabs.get(preferredTabId);
-      if (existing && existing.id != null) return existing.id;
+      if (existing && existing.id != null && isServicePage(existing)) return existing.id;
     } catch {}
   }
-  const targetSite = SERVICE_TO_SITE[service];
+  const targetSite = Object.hasOwn(SERVICE_TO_SITE, service) ? SERVICE_TO_SITE[service] : null;
   if (targetSite) {
     const tabs = await chrome.tabs.query({});
     const found = tabs.find((t) => {
@@ -1123,7 +1220,7 @@ async function handleScanPage(payload) {
   const query = (payload && payload.query) || "";
   const limit = Math.max(1, Math.min(20, Number(payload && payload.limit) || 10));
   const tabId = await findServiceTabId(service, payload ? payload.tabId : null);
-  if (tabId == null || !chrome.scripting) {
+  if (tabId == null || !chrome.scripting || !(await isMusicTab(tabId, service))) {
     sendFrame(`SCAN_RESULT ${reqId} []`);
     return;
   }
@@ -1261,9 +1358,10 @@ async function handleScanPage(payload) {
 
 async function trustedHoverAndClickCard(tabId, variants) {
   if (!chrome.debugger || !variants || !variants.length) return { ok: false, directPlay: false, openedCard: false };
+  if (!(await isMusicTab(tabId))) return { ok: false, directPlay: false, openedCard: false };
   const target = { tabId };
   try {
-    await chrome.debugger.attach(target, "1.3");
+    await attachDebugger(target);
   } catch {
     return { ok: false, directPlay: false, openedCard: false };
   }
@@ -1596,7 +1694,7 @@ async function trustedHoverAndClickCard(tabId, variants) {
     return { ok: false, directPlay: false, openedCard: false };
   } finally {
     await disableBackgroundFocus(target);
-    await chrome.debugger.detach(target).catch(() => {});
+    await detachDebugger(target);
   }
 }
 
@@ -1629,8 +1727,10 @@ async function waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, timeout
 
 async function runPlayAction(payload) {
   const service = payload.service || "vk";
+  if (!Object.hasOwn(SERVICE_TO_SITE, service)) return null;
   const action = payload.action || "open";
   const query = payload.query || "";
+  if (payload.url && detectSiteFromUrl(payload.url)?.service !== service) return null;
   const url = payload.url || "https://vk.ru/music";
 
   let previousTabId = null;
@@ -1911,10 +2011,10 @@ async function handleServerMessage(raw) {
 
   if (raw.startsWith("OPEN_URL ")) {
     const url = raw.slice("OPEN_URL ".length).trim();
-    if (url) {
-      const info = detectSiteFromUrl(url);
+    const info = detectSiteFromUrl(url);
+    if (info && Object.hasOwn(SERVICE_TO_SITE, info.service)) {
       runPlayAction({
-        service: info ? info.service : "vk",
+        service: info.service,
         action: "open",
         query: "",
         url,
@@ -1931,7 +2031,7 @@ async function handleServerMessage(raw) {
   const command = parts[2];
   const arg = parts.slice(3).join(" ");
 
-  if (!Number.isFinite(tabId)) {
+  if (!Number.isFinite(tabId) || !(await isServiceTab(tabId))) {
     sendFrame(`3 ${eventId} 2`);
     return;
   }
