@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <title>Astra Music Bridge</title>
@@ -50,13 +50,36 @@
       font: inherit;
     }
     button:hover { background: #2c2c35; }
+    button:focus-visible,
+    a:focus-visible {
+      outline: 2px solid #7ee2b8;
+      outline-offset: 2px;
+    }
+    .note {
+      margin: 12px 0 0;
+      color: #a7a7b3;
+      font-size: 12px;
+    }
+    .note a {
+      color: #f2f2f5;
+      text-decoration: underline;
+      text-decoration-color: #5c5c68;
+      text-underline-offset: 2px;
+      border-radius: 2px;
+    }
+    .note a:hover { text-decoration-color: #f2f2f5; }
+    ::selection { background: #2f4a3d; color: #f2f2f5; }
   </style>
 </head>
 <body>
   <h1>Astra Music Bridge</h1>
-  <div id="status" class="status off">Подключение…</div>
+  <div id="status" class="status off" data-i18n="statusConnecting"></div>
   <div id="list" class="list"></div>
-  <button id="reconnect" type="button">Переподключить</button>
+  <button id="reconnect" type="button" data-i18n="reconnect"></button>
+  <p class="note">
+    <span data-i18n="privacyNote"></span>
+    <a id="privacy" href="https://minice.ai/music-bridge/privacy" target="_blank" rel="noopener" data-i18n="privacyLink"></a>
+  </p>
   <script src="popup.js"></script>
 </body>
 </html>

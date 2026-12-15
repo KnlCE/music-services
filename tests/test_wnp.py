@@ -11,7 +11,8 @@ from astra_plugin_sdk.testing import Harness
 
 from conftest import ALL_OFF
 from src.plugin import MusicServices
-from src.services.wnp import FIELDS, Player, parse_fields
+from src.settings import SettingsStore
+from src.services.wnp import FIELDS, Player, _Connection, one_per_playback, parse_fields, readable_players
 
 SEP = "|"
 
@@ -106,9 +107,58 @@ def test_repeat_is_offered_only_where_the_extension_will_do_it():
     assert "repeat" in Player("k", parse_fields(player_data(**SOUNDCLOUD))).controls()
 
 
-def test_a_video_site_is_left_to_the_browsers_own_media_session():
+def test_a_youtube_video_is_its_own_session_other_video_sites_are_not():
+    # The browser's one media session follows whichever tab plays: a video
+    # without a session of its own vanished while music played.
     youtube = dict(SOUNDCLOUD, name="YouTube")
-    assert Player("wnp.1-7", parse_fields(player_data(**youtube))).session() is None
+    session = Player("wnp.1-7", parse_fields(player_data(**youtube))).session()
+    assert session is not None and session.service_id == "youtube"
+    twitch = dict(SOUNDCLOUD, name="Twitch")
+    assert Player("wnp.1-8", parse_fields(player_data(**twitch))).session() is None
+
+
+def test_one_tab_reported_by_two_extensions_is_one_session():
+    video = dict(SOUNDCLOUD, name="YouTube", title="A video", artist="A channel")
+    bare_controls = dict(video, can_skip_next=False, can_set_shuffle=False, can_set_repeat=False)
+    official = Player("wnp.1-7", parse_fields(player_data(**bare_controls))).session()
+    bridge = Player("wnp.2-40", parse_fields(player_data(**video))).session()
+    music = Player("wnp.2-41", parse_fields(player_data(**SOUNDCLOUD))).session()
+    kept = one_per_playback([official, music, bridge])
+    assert [s.key for s in kept] == ["wnp.2-40", "wnp.2-41"]
+    # The two report a press a moment apart: the one kept never flips, or Astra
+    # sees the player go and another come.
+    for statuses in [("playing", "paused"), ("paused", "playing"), ("paused", "paused")]:
+        official.status, bridge.status = statuses
+        assert [s.key for s in one_per_playback([official, bridge])] == ["wnp.2-40"]
+    # The same video in two tabs of one extension is two playbacks.
+    second_tab = Player("wnp.2-42", parse_fields(player_data(**video))).session()
+    assert [s.key for s in one_per_playback([bridge, second_tab])] == ["wnp.2-40", "wnp.2-42"]
+
+
+def _browser(number: int, *, bridge: bool, user_agent: str, tabs: list[tuple[str, str, str]]) -> _Connection:
+    conn = _Connection(number, None)
+    conn.bridge = bridge
+    conn.user_agent = user_agent
+    for player_id, site, title in tabs:
+        player = Player(conn.key(player_id))
+        player.fields.update(name=site, title=title, state=0)
+        conn.players[player_id] = player
+    return conn
+
+
+def test_where_the_bridge_reads_a_browser_the_official_extension_there_is_not_heard():
+    """The owner's Chrome runs both extensions: only the bridge's tabs count there.
+    The official extension in ANOTHER browser is still heard, but never for a
+    YouTube video (it counts hover previews as playing)."""
+    chrome, firefox = "Mozilla/5.0 Chrome/131", "Mozilla/5.0 Firefox/133"
+    bridge = _browser(1, bridge=True, user_agent=chrome, tabs=[("7", "YouTube Music", "Song"), ("8", "YouTube", "A video")])
+    official = _browser(2, bridge=False, user_agent=chrome, tabs=[("a1", "YouTube Music", "Song"), ("b2", "YouTube", "Preview")])
+    elsewhere = _browser(3, bridge=False, user_agent=firefox, tabs=[("c3", "SoundCloud", "Track"), ("d4", "YouTube", "Clip")])
+    keys = [player.key for player in readable_players([bridge, official, elsewhere])]
+    assert keys == ["wnp.1-7", "wnp.1-8", "wnp.3-c3"]
+
+    alone = _browser(4, bridge=False, user_agent=chrome, tabs=[("e5", "YouTube Music", "Song")])
+    assert [p.key for p in readable_players([alone])] == ["wnp.4-e5"], "no bridge: heard as before"
 
 
 def test_a_site_without_ratings_offers_no_like():
@@ -132,13 +182,15 @@ def _wait_for(predicate, timeout=3.0):
     raise AssertionError("timed out")
 
 
-def _started(credentials, port):
+def _started(credentials, port, tmp_path):
+    # Its own settings file: without one the plugin reads the desk's real settings.
     config = {**ALL_OFF, "web_players_enabled": True, "wnp_port": port}
-    return Harness(MusicServices(credentials)).with_config(config).start()
+    plugin = MusicServices(credentials, SettingsStore(tmp_path / "music-settings.json"))
+    return Harness(plugin).with_config(config).start()
 
 
-def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
@@ -181,8 +233,8 @@ def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
         h.stop()
 
 
-def test_a_web_page_may_not_connect(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_web_page_may_not_connect(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def page():
@@ -196,13 +248,13 @@ def test_a_web_page_may_not_connect(credentials, free_port):
         h.stop()
 
 
-def test_a_taken_port_is_said_not_raised(credentials, free_port):
+def test_a_taken_port_is_said_not_raised(credentials, free_port, tmp_path):
     import socket
 
     with socket.socket() as squatter:
         squatter.bind(("127.0.0.1", free_port))
         squatter.listen()
-        h = _started(credentials, free_port)
+        h = _started(credentials, free_port, tmp_path)
         try:
             [wnp] = [s for s in h.ui_call("services_status").json["services"] if s["id"] == "wnp"]
             assert wnp["status"] == "error"
@@ -211,10 +263,10 @@ def test_a_taken_port_is_said_not_raised(credentials, free_port):
             h.stop()
 
 
-def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port):
+def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port, tmp_path):
     import json
 
-    h = _started(credentials, free_port)
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
