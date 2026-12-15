@@ -11,6 +11,7 @@ from astra_plugin_sdk.testing import Harness
 
 from conftest import ALL_OFF
 from src.plugin import MusicServices
+from src.settings import SettingsStore
 from src.services.wnp import FIELDS, Player, _Connection, one_per_playback, parse_fields, readable_players
 
 SEP = "|"
@@ -181,13 +182,15 @@ def _wait_for(predicate, timeout=3.0):
     raise AssertionError("timed out")
 
 
-def _started(credentials, port):
+def _started(credentials, port, tmp_path):
+    # Its own settings file: without one the plugin reads the desk's real settings.
     config = {**ALL_OFF, "web_players_enabled": True, "wnp_port": port}
-    return Harness(MusicServices(credentials)).with_config(config).start()
+    plugin = MusicServices(credentials, SettingsStore(tmp_path / "music-settings.json"))
+    return Harness(plugin).with_config(config).start()
 
 
-def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
@@ -230,8 +233,8 @@ def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
         h.stop()
 
 
-def test_a_web_page_may_not_connect(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_web_page_may_not_connect(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def page():
@@ -245,13 +248,13 @@ def test_a_web_page_may_not_connect(credentials, free_port):
         h.stop()
 
 
-def test_a_taken_port_is_said_not_raised(credentials, free_port):
+def test_a_taken_port_is_said_not_raised(credentials, free_port, tmp_path):
     import socket
 
     with socket.socket() as squatter:
         squatter.bind(("127.0.0.1", free_port))
         squatter.listen()
-        h = _started(credentials, free_port)
+        h = _started(credentials, free_port, tmp_path)
         try:
             [wnp] = [s for s in h.ui_call("services_status").json["services"] if s["id"] == "wnp"]
             assert wnp["status"] == "error"
@@ -260,10 +263,10 @@ def test_a_taken_port_is_said_not_raised(credentials, free_port):
             h.stop()
 
 
-def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port):
+def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port, tmp_path):
     import json
 
-    h = _started(credentials, free_port)
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
