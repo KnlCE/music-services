@@ -353,7 +353,7 @@ class MusicServices(Plugin):
     @tool(
         "Play a specific song, track, artist, playlist, mix, genre, new releases ('новинки'), or favorites in the browser music player "
         "(VK Music, Yandex Music, YouTube Music, Spotify Web, SoundCloud). "
-        "Use this for any named track/song/playlist/genre/mix (e.g. query='она танцует', query='новинки', query='вк микс', query='плейлист дня 1'). "
+        "Use this for named tracks or playlists in browser tabs. For the desktop or mobile app, use play_music and report its error if it fails. "
         "NEVER use this to like or unlike the currently playing track — use control_media(action='like'/'unlike') instead."
     )
     async def web_music_play(self, query: str, kind: str = "", service: str = ""):

@@ -83,6 +83,7 @@ REST_TIMEOUT = 10.0
 DEVICE_TITLE = "Astra"
 #: How long to wait before joining Ynison again after it ended for good.
 YNISON_RETRY = 30.0
+ACTIVATION_TIMEOUT = 5.0
 #: The status while Ynison refuses this connection outright (503 with a
 #: "go away for N seconds"). Measured 2026-10-13: Yandex answers that to the
 #: very first connection from a US exit (a VPN) while its ordinary API, sign-in
@@ -221,6 +222,11 @@ class YandexAdapter(Adapter):
         self._ynison = None  # yandex_music.ynison.YnisonClientAsync
         self._tasks: set[asyncio.Task] = set()
         self._state = None  # latest PutYnisonStateResponse
+        self._state_changed = asyncio.Event()
+        self._activation_lock = asyncio.Lock()
+        self._activating_device = ""
+        self._rejected_devices: set[str] = set()
+        self._devices_logged: tuple = ()
         self._tracks: OrderedDict[str, TrackMeta] = OrderedDict()
         self._fetching: set[str] = set()
         self._likes: set[str] = set()
@@ -254,6 +260,8 @@ class YandexAdapter(Adapter):
         self._ynison = None
         self._client = None
         self._state = None
+        self._state_changed.set()
+        self._rejected_devices.clear()
         self._login = {}
         self._ynison_refused = False
         if tasks:
@@ -318,7 +326,7 @@ class YandexAdapter(Adapter):
         self._ynison = YnisonClientAsync(token, device_title=DEVICE_TITLE)
         ynison = self._ynison
         ynison.on_state(lambda state: self._on_state(state) if self._ynison is ynison else None)
-        self._ynison.on_error(self._on_error)
+        ynison.on_error(lambda error: self._on_error(error) if self._ynison is ynison else None)
         self._spawn(self._run_ynison())
         self._spawn(self._likes_loop())
         self._set_status("ready", "")
@@ -343,6 +351,7 @@ class YandexAdapter(Adapter):
                 go_away = getattr(exc, "go_away_seconds", None)
                 log.info("ynison ended: %r (come back in %s s)", exc, go_away)
                 self._state = None
+                self._state_changed.set()
                 wait = max(1.0, float(go_away or YNISON_RETRY))
                 if go_away:
                     # Without this the status stays "ready" and every command
@@ -383,8 +392,45 @@ class YandexAdapter(Adapter):
         self.ctx.changed()
 
     # --- Ynison ----------------------------------------------------------------
+    def _log_devices(self, state) -> None:
+        """Log the account's Ynison devices whenever the list changes.
+
+        Which device kinds Ynison lists, and which of them it lets play, is what
+        "включи" depends on; no title, id or track goes to the log.
+        """
+        own_id = getattr(self._ynison, "device_id", "")
+        active_id = state.active_device_id_optional or ""
+        devices = tuple(
+            (
+                getattr(d.info.type, "name", str(d.info.type)),
+                d.info.app_name,
+                d.info.app_version,
+                "offline" if d.is_offline else "online",
+                "player" if d.capabilities.can_be_player else "no-player",
+                "astra" if d.info.device_id == own_id else "",
+                "active" if d.info.device_id == active_id else "",
+            )
+            for d in state.devices
+            if d.info
+        )
+        paused = state.player_state.status.paused if state.player_state and state.player_state.status else None
+        if (devices, paused) == self._devices_logged:
+            return
+        self._devices_logged = (devices, paused)
+        log.info(
+            "ynison devices (%d, paused=%s): %s",
+            len(devices),
+            paused,
+            "; ".join(" ".join(part for part in d if part) for d in devices),
+        )
+
     def _on_state(self, state) -> None:
         self._state = state
+        self._log_devices(state)
+        self._rejected_devices.intersection_update(
+            d.info.device_id for d in state.devices if not d.is_offline and d.info
+        )
+        self._state_changed.set()
         if self._ynison_refused:
             self._ynison_refused = False
             self._set_status("ready", "")
@@ -396,7 +442,22 @@ class YandexAdapter(Adapter):
     def _on_error(self, error) -> None:
         # Only reconnectable errors arrive here; terminal ones end connect()
         # and are handled in `_run_ynison`.
+        from yandex_music.exceptions import YnisonConnectionClosedError, YnisonServerError  # noqa: PLC0415
+
         log.info("ynison: %r", error)
+        missing_device = (
+            self._activating_device
+            and isinstance(error, YnisonServerError)
+            and "can't update active device" in str(error).casefold()
+            and "device not found" in str(error).casefold()
+        )
+        if missing_device:
+            self._rejected_devices.add(self._activating_device)
+        if missing_device or isinstance(error, YnisonConnectionClosedError):
+            self._activating_device = ""
+            self._state = None
+            self._state_changed.set()
+            self.ctx.changed()
 
     def _current_playable(self):
         if self._state is None:
@@ -410,21 +471,84 @@ class YandexAdapter(Adapter):
             return None
         from yandex_music.ynison import utils  # noqa: PLC0415
 
-        return utils.get_active_device(self._state)
+        device = utils.get_active_device(self._state)
+        return device if device is not None and not device.is_offline else None
 
-    def _available_device(self):
-        device = self._active_device()
-        if device is not None:
+    def _available_device(self, attempted: set[str]):
+        from betterproto import serialized_on_wire  # noqa: PLC0415
+
+        own_id = self._ynison.device_id
+        for device in self._state.devices:
+            if device.is_offline or not device.info:
+                continue
+            device_id = device.info.device_id
+            if not device_id or device_id == own_id or device_id in attempted or device_id in self._rejected_devices:
+                continue
+            if serialized_on_wire(device.capabilities) and not device.capabilities.can_be_player:
+                continue
             return device
-        if self._state is None:
-            return None
-        own_id = self._ynison.device_id if self._ynison is not None else ""
-        for d in self._state.devices or ():
-            if d.info and d.info.device_id and d.info.device_id != own_id:
-                return d
         return None
 
-    def _require_player(self, *, allow_inactive_device: bool = False):
+    async def _activate_player(self, ynison):
+        from yandex_music.exceptions import YnisonConnectionClosedError  # noqa: PLC0415
+        from yandex_music.ynison.models import ynison_state  # noqa: PLC0415
+
+        attempted: set[str] = set()
+        while self._ynison is ynison:
+            self._state_changed.clear()
+            snapshot = self._state
+            if snapshot is not None:
+                if self._active_device() is not None:
+                    return snapshot.player_state
+                pending = self._activating_device
+                if not pending or pending in self._rejected_devices or not any(
+                    d.info and d.info.device_id == pending and not d.is_offline for d in snapshot.devices
+                ):
+                    device = self._available_device(attempted)
+                    if device is None:
+                        log.info(
+                            "ynison: no eligible playback device (total=%d, offline=%d, attempted=%d)",
+                            len(snapshot.devices),
+                            sum(d.is_offline for d in snapshot.devices),
+                            len(attempted),
+                        )
+                        break
+                    device_id = device.info.device_id
+                    attempted.add(device_id)
+                    self._activating_device = device_id
+                    try:
+                        await self._send(
+                            ynison_state.PutYnisonStateRequest(
+                                update_active_device=ynison_state.UpdateActiveDevice(device_id_optional=device_id)
+                            )
+                        )
+                    except MusicError as error:
+                        # A disconnect during send can precede the SDK's error callback.
+                        if not isinstance(error.__cause__, YnisonConnectionClosedError):
+                            raise
+                        self._activating_device = ""
+                        if self._state is snapshot:
+                            self._state = None
+                            self.ctx.changed()
+            await self._state_changed.wait()
+        raise MusicError(
+            NO_ACTIVE_DEVICE,
+            "Yandex Music does not list a controllable playback device. Check that the app and Astra "
+            "are signed into the same Yandex account and that offline mode is off.",
+        )
+
+    async def _player_for_play(self):
+        async with self._activation_lock:
+            if self._ynison is None or self._ynison_refused:
+                return self._require_player()
+            try:
+                return await asyncio.wait_for(self._activate_player(self._ynison), ACTIVATION_TIMEOUT)
+            except asyncio.TimeoutError as error:
+                raise MusicError(NO_ACTIVE_DEVICE, "Yandex Music did not confirm an active player.") from error
+            finally:
+                self._activating_device = ""
+
+    def _require_player(self):
         if self._ynison is None:
             raise MusicError(NOT_CONFIGURED, "Yandex Music is not connected")
         if self._state is None:
@@ -434,8 +558,7 @@ class YandexAdapter(Adapter):
                 if self._ynison_refused
                 else "Yandex Music's remote control is still connecting. Try again in a few seconds.",
             )
-        device = self._available_device() if allow_inactive_device else self._active_device()
-        if device is None:
+        if self._active_device() is None:
             raise MusicError(NO_ACTIVE_DEVICE, "Nothing is playing Yandex Music. Open it on any device first.")
         return self._state.player_state
 
@@ -765,17 +888,7 @@ class YandexAdapter(Adapter):
     async def play(self, ref: str, query: str, kind: str, mode: str, session_key: str) -> Item:
         from yandex_music.ynison.models import ynison_state  # noqa: PLC0415
 
-        player = self._require_player(allow_inactive_device=True)
-        if self._active_device() is None:
-            device = self._available_device()
-            if device is not None:
-                await self._send(
-                    ynison_state.PutYnisonStateRequest(
-                        update_active_device=ynison_state.UpdateActiveDevice(
-                            device_id_optional=device.info.device_id
-                        )
-                    )
-                )
+        player = await self._player_for_play()
         if not ref:
             if kind == WAVE:
                 ref = make_ref(SERVICE, WAVE, "user:onyourwave")

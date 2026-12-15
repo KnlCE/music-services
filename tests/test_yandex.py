@@ -323,8 +323,17 @@ def test_play_activates_available_device_when_none_is_active(monkeypatch):
     a._state.active_device_id_optional = ""
     sent = []
 
+    a._state.devices.insert(0, ys.Device(info=ys.DeviceInfo(device_id="offline"), is_offline=True))
+    a._state.devices.insert(0, ys.Device(
+        info=ys.DeviceInfo(device_id="remote-only"),
+        capabilities=ys.DeviceCapabilities(can_be_remote_controller=True),
+    ))
+
     async def fake_send(req):
         sent.append(req)
+        if req.update_active_device:
+            updated = state()
+            asyncio.get_running_loop().call_soon(a._on_state, updated)
 
     class FakeYnison:
         device_id = "astra"
@@ -347,3 +356,58 @@ def test_play_activates_available_device_when_none_is_active(monkeypatch):
     assert len(sent) == 2
     assert sent[0].update_active_device.device_id_optional == "dev1"
     assert sent[1].update_player_state is not None
+
+
+def test_activation_retries_with_fresh_devices_after_ynison_rejects_the_first():
+    from types import SimpleNamespace
+
+    from yandex_music.exceptions import YnisonConnectionClosedError, YnisonServerError
+
+    a = adapter()
+    a._ynison = SimpleNamespace(device_id="astra")
+    a._state.active_device_id_optional = None
+    activated = []
+
+    async def send(request):
+        device_id = request.update_active_device.device_id_optional
+        activated.append(device_id)
+        fresh = state()
+        if device_id == "dev1":
+            fresh.active_device_id_optional = None
+            fresh.devices.append(ys.Device(info=ys.DeviceInfo(device_id="dev2")))
+            a._on_error(YnisonServerError("Can't update active device. Device not found."))
+            a._on_error(YnisonConnectionClosedError("closed"))
+        else:
+            fresh.devices.append(ys.Device(info=ys.DeviceInfo(device_id="dev2")))
+            fresh.active_device_id_optional = "dev2"
+        asyncio.get_running_loop().call_soon(a._on_state, fresh)
+
+    a._send = send
+
+    assert asyncio.run(a._player_for_play()) is a._state.player_state
+    assert activated == ["dev1", "dev2"]
+
+
+def test_activation_without_confirmation_does_not_search_or_send_a_queue(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from src.model import MusicError
+
+    a = adapter()
+    a._ynison = SimpleNamespace(device_id="astra")
+    a._state.active_device_id_optional = None
+    sent = []
+
+    async def send(request):
+        sent.append(request)
+
+    monkeypatch.setattr(a, "_send", send)
+    monkeypatch.setattr("src.services.yandex.ACTIVATION_TIMEOUT", 0.01)
+
+    with pytest.raises(MusicError) as exc:
+        asyncio.run(a.play("", "Династия", "track", "now", ""))
+    assert exc.value.code == "no_active_device"
+    assert len(sent) == 1
+    assert sent[0].update_active_device.device_id_optional == "dev1"

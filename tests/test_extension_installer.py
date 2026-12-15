@@ -35,6 +35,56 @@ new Function('return (' + eval('(function(){ ' + fnBlock + '; return buildFindMa
     assert res.returncode == 0, res.stderr
 
 
+def test_background_confirms_only_when_the_requested_track_plays():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    script = """
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const src = fs.readFileSync('browser-extension/background.js', 'utf8');
+const start = src.indexOf('function playbackWords(');
+const end = src.indexOf('async function handleServerMessage(', start);
+const url = 'https://music.yandex.ru/search?text=dynasty';
+const tab = { id: 7, url, active: true, audible: true };
+const chrome = {
+  tabs: { query: async () => [tab], get: async () => tab },
+  scripting: { executeScript: async () => null },
+};
+let elapsed = 0;
+const Date = { now: () => elapsed };
+const sleep = async (ms) => { elapsed += ms; };
+const detectSiteFromUrl = () => ({ service: 'yandex' });
+const SERVICE_TO_SITE = { yandex: 'Yandex Music' };
+const findServiceTabId = async () => 7;
+const upsertPlayer = (_id, data) => data;
+const waitForContentElement = async () => {};
+const restorePreviousTab = async () => {};
+const track = { title: 'Династия', artist: 'MADK1D', state: 0 };
+let current;
+let afterClick;
+const sendMessageWithInject = async () => ({ stateData: current });
+const trustedHoverAndClickCard = async () => {
+  current = afterClick;
+  return { ok: true, directPlay: true, beforeUrl: url };
+};
+const runPlayAction = eval('(function () {' + src.slice(start, end) + '; return runPlayAction; })()');
+const request = { url, service: 'yandex', action: 'search', kind: 'track', query: 'Династия MADK1D' };
+(async () => {
+  current = { title: 'Previous song', artist: 'Someone', state: 0 };
+  afterClick = { ...track, state: 1 }; // An audible tab with paused target metadata is insufficient.
+  assert.equal(await runPlayAction(request), null);
+  current = { title: 'Previous song', artist: 'Someone', state: 0 };
+  afterClick = { ...track, artist: 'Wrong artist' };
+  assert.equal(await runPlayAction(request), null);
+  afterClick = track;
+  assert.deepEqual(await runPlayAction(request), { title: track.title, artist: track.artist });
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    res = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
 @pytest.mark.parametrize(
     "host",
     ["music.youtube.com", "vk.com", "music.yandex.ru", "open.spotify.com", "soundcloud.com", "www.youtube.com"],

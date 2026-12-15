@@ -10,7 +10,10 @@ from websockets.asyncio.client import connect
 from astra_plugin_sdk.testing import Harness
 
 from conftest import ALL_OFF
+from src.model import NO_ACTIVE_DEVICE, MusicError
 from src.plugin import MusicServices
+from src.services.yandex import YandexAdapter
+from src.settings import SettingsStore
 from src.services.wnp import FIELDS, Player, _Connection, one_per_playback, parse_fields, readable_players
 
 SEP = "|"
@@ -181,13 +184,14 @@ def _wait_for(predicate, timeout=3.0):
     raise AssertionError("timed out")
 
 
-def _started(credentials, port):
-    config = {**ALL_OFF, "web_players_enabled": True, "wnp_port": port}
-    return Harness(MusicServices(credentials)).with_config(config).start()
+def _started(credentials, port, tmp_path, *, yandex=False):
+    config = {**ALL_OFF, "web_players_enabled": True, "wnp_port": port, "yandex_enabled": yandex}
+    plugin = MusicServices(credentials, SettingsStore(tmp_path / "music-settings.json"))
+    return Harness(plugin).with_config(config).start()
 
 
-def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
@@ -230,8 +234,8 @@ def test_a_browser_tab_reaches_astra_and_takes_a_like(credentials, free_port):
         h.stop()
 
 
-def test_a_web_page_may_not_connect(credentials, free_port):
-    h = _started(credentials, free_port)
+def test_a_web_page_may_not_connect(credentials, free_port, tmp_path):
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def page():
@@ -245,13 +249,13 @@ def test_a_web_page_may_not_connect(credentials, free_port):
         h.stop()
 
 
-def test_a_taken_port_is_said_not_raised(credentials, free_port):
+def test_a_taken_port_is_said_not_raised(credentials, free_port, tmp_path):
     import socket
 
     with socket.socket() as squatter:
         squatter.bind(("127.0.0.1", free_port))
         squatter.listen()
-        h = _started(credentials, free_port)
+        h = _started(credentials, free_port, tmp_path)
         try:
             [wnp] = [s for s in h.ui_call("services_status").json["services"] if s["id"] == "wnp"]
             assert wnp["status"] == "error"
@@ -260,10 +264,10 @@ def test_a_taken_port_is_said_not_raised(credentials, free_port):
             h.stop()
 
 
-def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port):
+def test_play_actions_for_services_playlists_liked_and_search(credentials, free_port, tmp_path):
     import json
 
-    h = _started(credentials, free_port)
+    h = _started(credentials, free_port, tmp_path)
     try:
 
         async def browser():
@@ -271,6 +275,11 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 f"ws://127.0.0.1:{free_port}", origin="chrome-extension://abcdefghijklmnop"
             ) as ws:
                 await ws.recv()
+                await ws.send("PLAY_CONFIRMATION")
+
+                async def confirm(payload, title="Current track"):
+                    result = json.dumps({"title": title, "artist": "Current artist"})
+                    await ws.send(f'PLAY_RESULT {payload["reqId"]} {result}')
 
                 await asyncio.to_thread(
                     _wait_for, lambda: any(s.service_id == "wnp" and s.status == "ready" for s in h.music_snapshot().services)
@@ -286,6 +295,7 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 assert payload["service"] == "yandex"
                 assert payload["action"] == "liked"
                 assert payload["url"] == "https://music.yandex.ru/collection"
+                await confirm(payload)
                 assert (await task).error_code == ""
 
                 # 2. Play a specific playlist on Spotify mentioned in query
@@ -298,6 +308,7 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 assert payload["action"] == "playlist"
                 assert payload["query"] == "Фонк"
                 assert payload["url"] == "https://open.spotify.com/collection/playlists"
+                await confirm(payload)
                 assert (await task).error_code == ""
 
                 # 3. Play a track on YouTube Music by service_id
@@ -310,7 +321,13 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 assert payload["action"] == "search"
                 assert payload["query"] == "Daft Punk Instant Crush"
                 assert "music.youtube.com/search?q=" in payload["url"]
-                assert (await task).error_code == ""
+                await ws.send('PLAY_RESULT 999 {"title":"Wrong request"}')
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(task), 0.05)
+                await confirm(payload, "Instant Crush")
+                reply = await task
+                assert reply.error_code == ""
+                assert reply.played.title == "Instant Crush"
 
                 # 4. Play SoundCloud by service name in query
                 task = asyncio.create_task(
@@ -319,6 +336,7 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 msg = str(await asyncio.wait_for(ws.recv(), 3))
                 payload = json.loads(msg[len("PLAY_ACTION "):])
                 assert payload["service"] == "soundcloud"
+                await confirm(payload)
                 assert (await task).error_code == ""
 
                 # 5. Play VK Mix (wave)
@@ -329,6 +347,7 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 payload = json.loads(msg[len("PLAY_ACTION "):])
                 assert payload["service"] == "vk"
                 assert payload["action"] == "wave"
+                await confirm(payload)
                 assert (await task).error_code == ""
 
                 # 6. Scan page items via search() and play selected ref
@@ -358,7 +377,14 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
                 assert payload["service"] == "vk"
                 assert payload["action"] == "playlist"
                 assert payload["query"] == "Плейлист дня 1"
+                await confirm(payload)
                 assert (await play_ref_task).error_code == ""
+
+                failed = asyncio.create_task(asyncio.to_thread(h.music_play, query="Нет такого трека", service_id="yandex"))
+                msg = str(await asyncio.wait_for(ws.recv(), 3))
+                payload = json.loads(msg[len("PLAY_ACTION "):])
+                await ws.send(f'PLAY_RESULT {payload["reqId"]} {{}}')
+                assert (await failed).error_code == "unavailable"
 
                 # Empty query while already playing refuses with guidance instead of faking success.
                 await ws.send(f"0 9 {player_data(**dict(SOUNDCLOUD, name='VK', state=0, title='PlayingNow'))}")
@@ -385,3 +411,30 @@ def test_play_actions_for_services_playlists_liked_and_search(credentials, free_
     finally:
         h.stop()
 
+
+def test_yandex_play_reports_the_app_error_when_a_browser_is_connected(credentials, free_port, tmp_path, monkeypatch):
+    async def start(adapter):
+        adapter._set_status("ready", "")
+
+    async def play(*args):
+        raise MusicError(NO_ACTIVE_DEVICE, "No available Yandex Music player.")
+
+    monkeypatch.setattr(YandexAdapter, "start", start)
+    monkeypatch.setattr(YandexAdapter, "play", play)
+    h = _started(credentials, free_port, tmp_path, yandex=True)
+    try:
+        async def browser():
+            async with connect(
+                f"ws://127.0.0.1:{free_port}", origin="chrome-extension://abcdefghijklmnop"
+            ) as ws:
+                await ws.recv()
+                await ws.send("PLAY_CONFIRMATION")
+                reply = await asyncio.to_thread(h.music_play, query="Династия", service_id="yandex")
+                assert reply.error_code == NO_ACTIVE_DEVICE
+                assert reply.error_message == "No available Yandex Music player."
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(ws.recv(), 0.05)
+
+        asyncio.run(browser())
+    finally:
+        h.stop()

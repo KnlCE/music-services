@@ -53,6 +53,7 @@ let reconnectTimer = null;
 let reconnectDelayMs = 2000;
 let keepaliveTimer = null;
 const players = new Map();
+const playActions = new Set();
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -115,11 +116,12 @@ function connect() {
     keepaliveTimer = setInterval(() => {
       sendFrame("PING");
     }, 20000);
+    sendFrame("PLAY_CONFIRMATION");
     scanExistingTabs().finally(() => pushAllPlayers());
   });
 
   socket.addEventListener("message", (event) => {
-    handleServerMessage(String(event.data || ""));
+    handleServerMessage(String(event.data || ""), event.currentTarget);
   });
 
   socket.addEventListener("close", () => {
@@ -330,6 +332,7 @@ function upsertPlayer(tabId, data) {
   };
   players.set(tabId, player);
   sendFrame(`${prev ? "1" : "0"} ${player.id} ${encodePlayer(player)}`);
+  return player;
 }
 
 async function sendMessageWithInject(tabId, payload) {
@@ -420,21 +423,6 @@ async function hasUserActivation(tabId) {
   } catch {
     return false;
   }
-}
-
-async function waitUntilAudible(tabId, timeoutMs = 3200) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab) return false;
-      if (tab.audible) return true;
-    } catch {
-      return false;
-    }
-    await sleep(200);
-  }
-  return false;
 }
 
 async function restorePreviousTab(musicTabId, previousTabId) {
@@ -1707,31 +1695,24 @@ async function trustedHoverAndClickCard(tabId, variants) {
   }
 }
 
-async function waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, timeoutMs = 2600) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab) return false;
-      const stateResp = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
-      if (stateResp && stateResp.stateData) {
-        const sd = tab.audible ? { ...stateResp.stateData, state: 0 } : stateResp.stateData;
-        upsertPlayer(tabId, sd);
-      }
-      const p = players.get(tabId);
-      const nowTrack = p ? `${p.title || ""}|${p.artist || ""}` : "";
-      if (beforeTrack && nowTrack && nowTrack !== beforeTrack) {
-        return true;
-      }
-      if (!wasAudible && (tab.audible || (p && p.state === 0))) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-    await sleep(160);
-  }
-  return false;
+function playbackWords(text) {
+  return String(text || "").toLowerCase().replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) || [];
+}
+
+function matchesTrack(query, { title, artist }) {
+  const requested = playbackWords(query);
+  const titleWords = playbackWords(title);
+  const metadata = new Set([...titleWords, ...playbackWords(artist)]);
+  return requested.some((word) => titleWords.includes(word)) && requested.every((word) => metadata.has(word));
+}
+
+async function readTabPlayback(tabId, service) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || detectSiteFromUrl(tab.url)?.service !== service) return null;
+  const response = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
+  const data = response?.stateData;
+  if (!data?.title) return null;
+  return upsertPlayer(tabId, data);
 }
 
 async function runPlayAction(payload) {
@@ -1753,8 +1734,29 @@ async function runPlayAction(payload) {
   let tabId = await findServiceTabId(service, payload.tabId ?? null);
 
   let navigated = false;
-  let beforeTrack = "";
-  let wasAudible = false;
+  let before = null;
+  const trackQuery = action === "search" && payload.kind === "track" ? query : "";
+
+  const confirmedPlayback = async () => {
+    const player = await readTabPlayback(tabId, service);
+    if (!player || player.state !== 0) return null;
+    if (trackQuery && !matchesTrack(trackQuery, player)) return null;
+    if (action !== "open" && before?.state === 0 &&
+        before.title === player.title && before.artist === player.artist) {
+      return null;
+    }
+    return { title: player.title, artist: player.artist };
+  };
+
+  const waitForPlayback = async (timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      const result = await confirmedPlayback();
+      if (result) return result;
+      await sleep(160);
+    } while (Date.now() < deadline);
+    return null;
+  };
 
   if (tabId == null) {
     const tab = await chrome.tabs.create({ url, active: true });
@@ -1764,9 +1766,10 @@ async function runPlayAction(payload) {
     navigated = true;
   } else {
     const currentTab = await chrome.tabs.get(tabId).catch(() => null);
-    wasAudible = Boolean(currentTab && currentTab.audible);
-    const prevPlayer = players.get(tabId);
-    beforeTrack = prevPlayer ? `${prevPlayer.title || ""}|${prevPlayer.artist || ""}` : "";
+    before = currentTab && !currentTab.discarded ? await readTabPlayback(tabId, service) : null;
+    if (trackQuery && before?.state === 0 && matchesTrack(trackQuery, before)) {
+      return { title: before.title, artist: before.artist };
+    }
 
     if (currentTab && currentTab.discarded) {
       await chrome.tabs.reload(tabId);
@@ -1801,16 +1804,12 @@ async function runPlayAction(payload) {
       if (!first.ok) {
         await sendMessageWithInject(tabId, { type: "COMMAND", command: "0", arg: "0" });
       }
-      if (await waitUntilAudible(tabId, 3200)) {
-        const stateResp = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
-        if (stateResp && stateResp.stateData) upsertPlayer(tabId, stateResp.stateData);
-        return;
-      }
+      const started = await waitForPlayback(3200);
+      if (started) return started;
       await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(true));
       await sleep(450);
       await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
-      await waitUntilAudible(tabId, 2600);
-      return;
+      return await waitForPlayback(2600);
     }
 
     await waitForContentElement(tabId, service, action, 5000);
@@ -1830,12 +1829,10 @@ async function runPlayAction(payload) {
         cardRes = await trustedHoverAndClickCard(tabId, variants);
       }
       if (cardRes.ok) {
-        await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 3500);
-        return;
+        return await waitForPlayback(3500);
       }
       await trustedClickByEvaluator(tabId, buildActionPlayExpr(service, "wave"));
-      await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 2600);
-      return;
+      return await waitForPlayback(2600);
     }
 
     if (action === "liked") {
@@ -1849,16 +1846,15 @@ async function runPlayAction(payload) {
       if (!likedClick.ok) {
         await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
       }
-      if (await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 3200)) {
-        return;
-      }
+      const started = await waitForPlayback(3200);
+      if (started) return started;
       if (navigated) {
         await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(true));
         await sleep(450);
         await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
-        await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 2600);
+        return await waitForPlayback(2600);
       }
-      return;
+      return null;
     }
 
     if ((action === "playlist" || action === "search") && query) {
@@ -1883,17 +1879,8 @@ async function runPlayAction(payload) {
         if (cardRes.directPlay) {
           const raceDeadline = Date.now() + 2200;
           while (Date.now() < raceDeadline) {
-            const tab = await chrome.tabs.get(tabId).catch(() => null);
-            const stateResp = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
-            if (stateResp && stateResp.stateData) {
-              const sd = tab && tab.audible ? { ...stateResp.stateData, state: 0 } : stateResp.stateData;
-              upsertPlayer(tabId, sd);
-            }
-            const p = players.get(tabId);
-            const nowTrack = p ? `${p.title || ""}|${p.artist || ""}` : "";
-            if ((beforeTrack && nowTrack && nowTrack !== beforeTrack) || (!wasAudible && tab && tab.audible)) {
-              return true;
-            }
+            const started = await confirmedPlayback();
+            if (started) return started;
             if (await checkViewOpened()) {
               openedNewView = true;
               break;
@@ -1928,7 +1915,7 @@ async function runPlayAction(payload) {
           }
         }
         if (!openedNewView) {
-          return false;
+          return null;
         }
 
         const playExpr = buildActionPlayExpr(service, action);
@@ -1936,19 +1923,18 @@ async function runPlayAction(payload) {
         while (Date.now() < clickDeadline) {
           const clicked = await trustedClickByEvaluator(tabId, playExpr);
           if (clicked.ok) {
-            if (await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 2600)) {
-              return true;
-            }
+            const started = await waitForPlayback(2600);
+            if (started) return started;
           }
           await sleep(200);
         }
-        return false;
+        return null;
       };
 
       const onCurrentPage = await trustedHoverAndClickCard(tabId, [query]);
       if (onCurrentPage.ok) {
-        await finishMatchedCard(onCurrentPage);
-        return;
+        const started = await finishMatchedCard(onCurrentPage);
+        if (started) return started;
       }
 
       if (service === "vk" && action === "playlist") {
@@ -1956,16 +1942,14 @@ async function runPlayAction(payload) {
         await sleep(500);
         const onHome = await trustedHoverAndClickCard(tabId, [query]);
         if (onHome.ok) {
-          await finishMatchedCard(onHome);
-          return;
+          return await finishMatchedCard(onHome);
         }
 
         await clickFirstVisibleInPage(tabId, ['a[href*="section=all"]', 'a[href*="/audios"]', 'button, a, [role="tab"]'], "моя музыка");
         await sleep(600);
         const inMyMusic = await trustedHoverAndClickCard(tabId, [query]);
         if (inMyMusic.ok) {
-          await finishMatchedCard(inMyMusic);
-          return;
+          return await finishMatchedCard(inMyMusic);
         }
       }
 
@@ -1974,24 +1958,29 @@ async function runPlayAction(payload) {
           ? PLAYLIST_SEARCH_URLS[service](query)
           : url;
       if (fallbackUrl) {
-        await chrome.tabs.update(tabId, { url: fallbackUrl, active: true });
-        await waitForTabComplete(tabId, 10000);
-        await waitForContentElement(tabId, service, action, 4500);
-        await sleep(350);
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (tab?.url !== fallbackUrl) {
+          await chrome.tabs.update(tabId, { url: fallbackUrl, active: true });
+          if (!(await waitForTabComplete(tabId, 10000))) return null;
+          await waitForContentElement(tabId, service, action, 4500);
+          await sleep(350);
+        } else if (navigated) {
+          return null;
+        }
         const foundInSearch = await trustedHoverAndClickCard(tabId, [query]);
         if (foundInSearch.ok) {
-          await finishMatchedCard(foundInSearch);
-          return;
+          return await finishMatchedCard(foundInSearch);
         }
+        if (trackQuery) return null;
         await trustedClickByEvaluator(tabId, buildActionPlayExpr(service, action));
-        await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 2600);
+        return await waitForPlayback(2600);
       }
-      return;
+      return null;
     }
 
     await prepareContextPage(tabId, service, action, query);
     await trustedClickByEvaluator(tabId, buildActionPlayExpr(service, action));
-    await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 3000);
+    return await waitForPlayback(3000);
   } finally {
     const stateResp = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
     if (stateResp && stateResp.stateData) upsertPlayer(tabId, stateResp.stateData);
@@ -1999,7 +1988,7 @@ async function runPlayAction(payload) {
   }
 }
 
-async function handleServerMessage(raw) {
+async function handleServerMessage(raw, connection) {
   if (!raw || raw.startsWith("ADAPTER_VERSION")) return;
 
   if (raw.startsWith("SCAN_PAGE ")) {
@@ -2013,7 +2002,21 @@ async function handleServerMessage(raw) {
   if (raw.startsWith("PLAY_ACTION ")) {
     try {
       const payload = JSON.parse(raw.slice("PLAY_ACTION ".length).trim());
-      runPlayAction(payload);
+      let result = null;
+      const service = payload.service || "vk";
+      if (!playActions.has(service)) {
+        playActions.add(service);
+        try {
+          result = await runPlayAction(payload);
+        } catch (error) {
+          console.warn("Astra Music Bridge playback failed", error);
+        } finally {
+          playActions.delete(service);
+        }
+      }
+      if (payload.reqId && socket === connection) {
+        sendFrame("PLAY_RESULT " + payload.reqId + " " + JSON.stringify(result || {}));
+      }
     } catch {}
     return;
   }
@@ -2028,7 +2031,7 @@ async function handleServerMessage(raw) {
         query: "",
         url,
         tabId: null,
-      });
+      }).catch((error) => console.warn("Astra Music Bridge playback failed", error));
     }
     return;
   }

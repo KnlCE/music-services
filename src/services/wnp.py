@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import quote
 
+from websockets.exceptions import ConnectionClosed
+
 from ..model import (
     LIKE,
     NEXT,
@@ -73,6 +75,7 @@ DEFAULT_PORT = 6420
 ADAPTER_VERSION = "0.1.0"
 REVISION = "3"
 EVENT_TIMEOUT = 3.0
+PLAY_TIMEOUT = 45.0
 #: Tabs one browser may report; more is not a browser.
 MAX_PLAYERS = 64
 
@@ -433,6 +436,8 @@ class _Connection:
         self.user_agent = _user_agent(socket)
         self.waiting: dict[str, asyncio.Future] = {}
         self.scan_waiting: dict[str, asyncio.Future] = {}
+        self.play_waiting: dict[str, asyncio.Future] = {}
+        self.confirms_playback = False
         self.events = itertools.count(1)
 
     def key(self, player_id: str) -> str:
@@ -526,6 +531,9 @@ class WebNowPlayingAdapter(Adapter):
             for waiter in conn.scan_waiting.values():
                 if not waiter.done():
                     waiter.set_result([])
+            for waiter in conn.play_waiting.values():
+                if not waiter.done():
+                    waiter.set_result(None)
             if not self._connections and self._server is not None:
                 self._status, self._message = "signed_out", NO_BROWSER
             self.ctx.changed()
@@ -574,6 +582,17 @@ class WebNowPlayingAdapter(Adapter):
             waiter = conn.waiting.pop(event_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(result.strip() == "1")
+        elif kind == "PLAY_CONFIRMATION":
+            conn.confirms_playback = True
+        elif kind == "PLAY_RESULT":
+            req_id, _, payload_text = rest.partition(" ")
+            waiter = conn.play_waiting.pop(req_id, None)
+            if waiter is not None and not waiter.done():
+                try:
+                    result = json.loads(payload_text)
+                except json.JSONDecodeError:
+                    result = None
+                waiter.set_result(result if isinstance(result, dict) else {})
         elif kind == "SCAN_RESULT":
             req_id, _, payload_text = rest.partition(" ")
             waiter = conn.scan_waiting.pop(req_id, None)
@@ -645,8 +664,11 @@ class WebNowPlayingAdapter(Adapter):
             return preferred
         return self._last_service if self._last_service in WEB_SERVICES else "vk"
 
-    def _find_tab_for_service(self, service_id: str) -> tuple[Optional[_Connection], Optional[int]]:
-        for conn in self._connections.values():
+    def _find_tab_for_service(
+        self, service_id: str, *, confirms_playback: bool = False
+    ) -> tuple[Optional[_Connection], Optional[int]]:
+        connections = [c for c in self._connections.values() if not confirms_playback or c.confirms_playback]
+        for conn in connections:
             for player_id, player in conn.players.items():
                 session = player.session()
                 if session is not None and session.service_id == service_id:
@@ -654,7 +676,7 @@ class WebNowPlayingAdapter(Adapter):
                         return conn, int(player_id)
                     except ValueError:
                         return conn, None
-        return next(iter(self._connections.values()), None), None
+        return next(iter(connections), None), None
 
     async def search(self, query: str, kind: str, limit: int) -> list[Item]:
         if self._status != "ready":
@@ -767,8 +789,10 @@ class WebNowPlayingAdapter(Adapter):
                     service_id=target.service_id,
                 )
 
-        conn, existing_tab_id = self._find_tab_for_service(target_service)
+        conn, existing_tab_id = self._find_tab_for_service(target_service, confirms_playback=True)
         if conn is None:
+            if self._connections:
+                raise MusicError(UNAVAILABLE, "Reload the Astra Music Bridge extension to confirm browser playback.")
             raise MusicError(NOT_FOUND, "No open browser player tab found.")
 
         cfg = WEB_SERVICES[target_service]
@@ -804,7 +828,9 @@ class WebNowPlayingAdapter(Adapter):
             item_kind = TRACK
             item_title = cfg["title"]
 
+        req_id = str(next(conn.events))
         payload = {
+            "reqId": req_id,
             "service": target_service,
             "action": action,
             "query": action_query,
@@ -819,12 +845,29 @@ class WebNowPlayingAdapter(Adapter):
             len(action_query or ""),
             existing_tab_id,
         )
-        await conn.socket.send(f"PLAY_ACTION {json.dumps(payload, ensure_ascii=False)}")
+        waiter = asyncio.get_running_loop().create_future()
+        conn.play_waiting[req_id] = waiter
+        try:
+            await conn.socket.send(f"PLAY_ACTION {json.dumps(payload, ensure_ascii=False)}")
+            result = await asyncio.wait_for(waiter, PLAY_TIMEOUT)
+        except asyncio.TimeoutError as error:
+            raise MusicError(UNAVAILABLE, f"The browser did not confirm playback on {cfg['title']}.") from error
+        except ConnectionClosed as error:
+            raise MusicError(UNAVAILABLE, "The browser disconnected during playback.") from error
+        finally:
+            conn.play_waiting.pop(req_id, None)
+
+        if result is None:
+            raise MusicError(UNAVAILABLE, "The browser disconnected during playback.")
+        title = result.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise MusicError(UNAVAILABLE, f"The browser could not start playback on {cfg['title']}.")
+        artist = result.get("artist")
         return Item(
             ref=f"wnp:{action}:{target_service}",
             kind=item_kind,
-            title=item_title,
-            subtitle=cfg["title"],
+            title=title if item_kind == TRACK else item_title,
+            subtitle=artist if item_kind == TRACK and isinstance(artist, str) and artist else cfg["title"],
             service_id=target_service,
         )
 
