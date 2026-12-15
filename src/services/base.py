@@ -1,8 +1,7 @@
 """The contract every service adapter implements.
 
 An adapter owns one way of reaching music: a service's API (Spotify, Yandex),
-a desktop player's local API (YouTube Music apps), or the WebNowPlaying browser
-bridge. It keeps its sessions current and calls ``ctx.changed()`` whenever
+or a desktop player's local API (YouTube Music apps). It keeps its sessions current and calls ``ctx.changed()`` whenever
 what it would report changes; the registry turns that into one snapshot for
 Astra.
 
@@ -29,19 +28,12 @@ class Context:
     changed: Callable[[], None]
     #: Open a page in the user's browser (sign-in pages).
     open_url: Callable[[str], None]
-    #: Whether another adapter already reports this service in full (Yandex
-    #: through Ynison sees its web player too), so a generic bridge such as
-    #: WebNowPlaying must not report the same playback a second time.
-    covered: Callable[[str], bool] = lambda _service_id: False
 
 
 class Adapter:
     adapter_id: str = ""
     #: Shown in the service list and on the settings page.
     name: str = ""
-    #: This adapter also sees the service's WEB player (Ynison, Spotify
-    #: Connect), so the WebNowPlaying bridge leaves that site to it.
-    covers_web: bool = False
 
     def __init__(self, ctx: Context):
         self.ctx = ctx

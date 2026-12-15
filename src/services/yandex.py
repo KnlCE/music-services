@@ -213,7 +213,6 @@ NOT_SIGNED_IN = "Not signed in. Press Connect and enter the code on Yandex's pag
 class YandexAdapter(Adapter):
     adapter_id = SERVICE
     name = "Yandex Music"
-    covers_web = True
 
     def __init__(self, ctx: Context):
         super().__init__(ctx)

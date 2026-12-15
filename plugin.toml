@@ -1,11 +1,13 @@
 [plugin]
-# `music_provider` and the UI Kit both arrive in 0.2.7; an older Astra refuses
-# the manifest outright, because `[capabilities]` is a closed set.
-min_astra_version = "0.2.7"
+# `music_provider` and the UI Kit arrive in 0.2.7 (an older Astra refuses the
+# manifest outright, because `[capabilities]` is a closed set). 0.2.9 serves the
+# browser extension itself: this plugin no longer listens on its port, and an
+# older Astra would lose music in the browser with this version.
+min_astra_version = "0.2.9"
 id = "music-services"
 name = "Music Services"
 version = "0.1.0"
-description = "Yandex Music, Spotify, YouTube Music, SoundCloud and VK in Astra's music player: play track, playlist, mix, genre, favorites, like and search by voice (включи трек, песню, плейлист, новинки, микс, лайк)."
+description = "Yandex Music, Spotify and YouTube Music in Astra's music player: play track, playlist, mix, genre, favorites, like and search by voice (включи трек, песню, плейлист, новинки, микс, лайк)."
 author = "KNICE"
 license = "MIT"
 
@@ -20,7 +22,6 @@ runtimes = ["python"]
 [capabilities]
 music_provider = true
 ui_contributions = true
-tools = true
 
 # Nothing: the settings page asks this plugin over `callBackend`, and the
 # plugin calls no host RPC beyond the ones every plugin may.
@@ -53,11 +54,6 @@ schema = """
       "title": "$config.ytmusic_enabled.title",
       "description": "$config.ytmusic_enabled.description"
     },
-    "web_players_enabled": {
-      "type": "boolean", "default": true,
-      "title": "$config.web_players_enabled.title",
-      "description": "$config.web_players_enabled.description"
-    },
     "preferred_service": {
       "type": "string", "default": "auto",
       "enum": ["auto", "yandex", "spotify", "ytmusic"],
@@ -80,12 +76,6 @@ schema = """
       "type": "integer", "default": 9863, "minimum": 1024, "maximum": 65535,
       "title": "$config.ytmd_port.title",
       "description": "$config.ytmd_port.description",
-      "x-astra-advanced": true
-    },
-    "wnp_port": {
-      "type": "integer", "default": 6420, "minimum": 1024, "maximum": 65535,
-      "title": "$config.wnp_port.title",
-      "description": "$config.wnp_port.description",
       "x-astra-advanced": true
     }
   }

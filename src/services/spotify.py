@@ -126,7 +126,6 @@ NOT_SIGNED_IN = "Not signed in. Press Connect and allow Astra on Spotify's page.
 class SpotifyAdapter(Adapter):
     adapter_id = SERVICE
     name = "Spotify"
-    covers_web = True
 
     def __init__(self, ctx: Context):
         super().__init__(ctx)

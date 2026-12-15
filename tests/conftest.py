@@ -18,7 +18,6 @@ ALL_OFF = {
     "yandex_enabled": False,
     "spotify_enabled": False,
     "ytmusic_enabled": False,
-    "web_players_enabled": False,
 }
 
 

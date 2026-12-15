@@ -68,12 +68,12 @@ try {
   function connectButtons(s, extra) {
     const busy = state.busy.startsWith(s.id + ':');
     if (!s.enabled) return h('p', {className: 'ms-detail'}, t('ui.turnedOff'));
-    const connected = s.status === 'ready' && s.id !== 'wnp';
+    const connected = s.status === 'ready';
     return h('div', {className: 'ms-actions'},
       ...(extra || []),
       connected
         ? h(ui.Button, {variant: 'secondary', size: 'sm', loading: busy, onClick: () => act(s.id, 'service_disconnect')}, t('ui.disconnect'))
-        : s.id === 'ytmusic' || s.id === 'wnp'
+        : s.id === 'ytmusic'
           ? null
           : h(ui.Button, {variant: 'primary', size: 'sm', loading: busy, onClick: () => act(s.id, 'service_connect')}, t('ui.connect')));
   }
@@ -160,20 +160,6 @@ try {
     ];
   }
 
-  function wnp(s) {
-    return [
-      h('p', {className: 'ms-detail'}, t('ui.wnp.help')),
-      h('ol', {className: 'ms-steps'},
-        h('li', null, t('ui.wnp.step1'), ' ', h('button', {type: 'button', className: 'ms-guide-button ms-dashboard',
-          onClick: () => openLink('wnp')}, t('ui.wnp.get'), h('span', {'aria-hidden': 'true'}, '↗'))),
-        h('li', null, t('ui.wnp.step2', {port: s.port ?? ''}))),
-      s.enabled && s.status !== 'error' ? h('p', {className: 'ms-detail'}, t('ui.wnp.browsers', {count: s.browsers ?? 0})) : null,
-      h('p', {className: 'ms-detail'}, t('ui.wnp.limits')),
-      ...detail(s),
-      connectButtons(s),
-    ];
-  }
-
   function field(key, type) {
     const name = 'config.' + key;
     const value = state.draft[key] ?? state.settings[key];
@@ -220,8 +206,8 @@ try {
     }
   }
 
-  const ENABLE = {spotify: 'spotify_enabled', yandex: 'yandex_enabled', ytmusic: 'ytmusic_enabled', wnp: 'web_players_enabled'};
-  const BODIES = {yandex, spotify, ytmusic, wnp};
+  const ENABLE = {spotify: 'spotify_enabled', yandex: 'yandex_enabled', ytmusic: 'ytmusic_enabled'};
+  const BODIES = {yandex, spotify, ytmusic};
 
   function render() {
     const cards = state.services.map(s => h(ui.Card, {key: s.id, variant: 'subtle', padding: 'md', className: 'ms-service'},
@@ -232,11 +218,12 @@ try {
     const tree = h('form', {className: 'ms-page', onSubmit: save},
       h('h1', null, t('ui.settings.title')),
       h('p', {className: 'ms-intro'}, t('ui.intro')),
+      h('p', {className: 'ms-detail'}, t('ui.browserMoved')),
       state.errors._page ? h('p', {className: 'ms-detail', role: 'alert'}, t(state.errors._page)) : null,
       ...cards,
       state.settings ? field('preferred_service', 'select') : null,
       state.settings ? h('details', {className: 'ms-advanced'}, h('summary', null, t('ui.settings.advanced')),
-        ...['spotify_redirect_port', 'pear_port', 'ytmd_port', 'wnp_port'].map(key => field(key, 'number'))) : null,
+        ...['spotify_redirect_port', 'pear_port', 'ytmd_port'].map(key => field(key, 'number'))) : null,
       state.settings ? h('button', {className: 'ms-save', type: 'submit', disabled: !!state.busy || !Object.keys(state.draft).length}, t('ui.settings.save')) : null,
       h('p', {role: 'status'}, state.notice));
     if (root) root.render(tree); else root = ui.mount(container, tree);

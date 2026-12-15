@@ -15,12 +15,10 @@ DEFAULTS = {
     "spotify_enabled": True,
     "spotify_client_id": "",
     "ytmusic_enabled": True,
-    "web_players_enabled": True,
     "preferred_service": "auto",
     "spotify_redirect_port": 43821,
     "pear_port": 26538,
     "ytmd_port": 9863,
-    "wnp_port": 6420,
 }
 PREFERRED_SERVICES = ("auto", "yandex", "spotify", "ytmusic")
 ERROR_KEYS = tuple(f"ui.settings.{key}" for key in (
