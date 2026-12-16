@@ -241,15 +241,65 @@ async function detachDebugger(target) {
   await chrome.debugger.detach(target).catch(() => {});
 }
 
+// Tabs the bridge is moving to another page (navigateMusicTab), each with what
+// to call once the new page's request goes out.
+const leavingTabs = new Map();
+
 function onDebuggerEvent(source, method, params) {
-  if (method !== "Fetch.requestPaused" || !debuggerTabs.has(source.tabId)) return;
+  if (!debuggerTabs.has(source.tabId)) return;
+  if (method === "Page.javascriptDialogOpening") {
+    // Only the «Leave site?» question, and only on the way to a page the bridge asked for.
+    if (params.type === "beforeunload" && leavingTabs.has(source.tabId)) {
+      chrome.debugger.sendCommand(source, "Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+    }
+    return;
+  }
+  if (method !== "Fetch.requestPaused") return;
+  const mainFrame = params.frameId === debuggerTabs.get(source.tabId);
   // "Aborted" cancels the navigation and keeps the music page (measured
   // 2026-12-08); any other failure would leave Chrome's error page in the tab.
-  const leaves = params.frameId === debuggerTabs.get(source.tabId) && !detectSiteFromUrl(params.request.url);
+  const leaves = mainFrame && !detectSiteFromUrl(params.request.url);
+  if (mainFrame && !leaves) leavingTabs.get(source.tabId)?.();
   const reply = leaves
     ? chrome.debugger.sendCommand(source, "Fetch.failRequest", { requestId: params.requestId, errorReason: "Aborted" })
     : chrome.debugger.sendCommand(source, "Fetch.continueRequest", { requestId: params.requestId });
   reply.catch(() => {});
+}
+
+// Moves a tab to another page of its site. A page the bridge clicked in (a click
+// through the debugger is the person's gesture) may ask «Leave site?» on the
+// way: YouTube Music does while it plays (2026-12-16), and the bridge's request
+// then stood behind a question nobody expected. The person asked Astra for the
+// new page, so the bridge answers that question, for this navigation only.
+// Without the debugger nothing was clicked that way, and the tab just moves.
+async function navigateMusicTab(tabId, props) {
+  const target = { tabId };
+  let attached = false;
+  if (chrome.debugger) {
+    try {
+      await attachDebugger(target);
+      attached = true;
+      await chrome.debugger.sendCommand(target, "Page.enable");
+    } catch {
+      if (attached) await detachDebugger(target);
+      attached = false;
+    }
+  }
+  if (!attached) {
+    await chrome.tabs.update(tabId, props);
+    return;
+  }
+  try {
+    const left = new Promise((resolve) => {
+      leavingTabs.set(tabId, resolve);
+      setTimeout(resolve, 3000);
+    });
+    await chrome.tabs.update(tabId, props);
+    await left;
+  } finally {
+    leavingTabs.delete(tabId);
+    await detachDebugger(target);
+  }
 }
 
 // Without the debugger permission chrome.debugger does not exist, and a
@@ -1256,7 +1306,7 @@ async function prepareContextPage(tabId, service, action, query) {
     if (query) {
       const searchUrl = PLAYLIST_SEARCH_URLS[service] ? PLAYLIST_SEARCH_URLS[service](query) : "";
       if (searchUrl) {
-        await chrome.tabs.update(tabId, { url: searchUrl });
+        await navigateMusicTab(tabId, { url: searchUrl });
         await waitForTabComplete(tabId, 12000);
         await sleep(1100);
         await findAndOpenNamedPlaylist(tabId, service, query, 2500);
@@ -1846,7 +1896,7 @@ async function runPlayAction(payload) {
       (action === "open" && !alreadyOnService);
 
     if (shouldNavigate) {
-      await chrome.tabs.update(tabId, { url, active: true });
+      await navigateMusicTab(tabId, { url, active: true });
       navigated = true;
     } else if (currentTab && !currentTab.active) {
       await chrome.tabs.update(tabId, { active: true });
@@ -1863,14 +1913,14 @@ async function runPlayAction(payload) {
     if (action === "artist" && query) {
       // Astra sends the site's artist search; from it, the artist's own page.
       if (!navigated) {
-        await chrome.tabs.update(tabId, { url, active: true });
+        await navigateMusicTab(tabId, { url, active: true });
         if (!(await waitForTabComplete(tabId, 12000))) return;
       }
       await waitForContentElement(tabId, service, "search", 6000);
       await sleep(service === "vk" ? 700 : 500);
       const artistPage = await findArtistPage(tabId, service, query);
       if (artistPage) {
-        await chrome.tabs.update(tabId, { url: artistPage });
+        await navigateMusicTab(tabId, { url: artistPage });
         if (!(await waitForTabComplete(tabId, 12000))) return;
         await waitForPagePlayerReady(tabId, service, 8000);
         await sleep(service === "vk" ? 900 : 600);
@@ -2064,7 +2114,7 @@ async function runPlayAction(payload) {
           ? PLAYLIST_SEARCH_URLS[service](query)
           : url;
       if (fallbackUrl) {
-        await chrome.tabs.update(tabId, { url: fallbackUrl, active: true });
+        await navigateMusicTab(tabId, { url: fallbackUrl, active: true });
         await waitForTabComplete(tabId, 10000);
         await waitForContentElement(tabId, service, action, 4500);
         await sleep(350);
