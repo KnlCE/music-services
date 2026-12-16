@@ -79,7 +79,7 @@ Connects music and video tabs on VK, Yandex Music, YouTube Music, YouTube, Spoti
   ```
 - `scripting`:
   ```
-  Reads the track title, artist, cover and playback state from the supported music websites and finds the requested track or playlist on their pages.
+  Reads the track title, artist, cover and playback state from the supported music websites and finds the requested track, artist or playlist on their pages.
   ```
 - `debugger`:
   ```
