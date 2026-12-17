@@ -1,4 +1,4 @@
-"""Music Services — Yandex Music, Spotify, YouTube Music and web players for Astra.
+"""Music Services — Yandex Music, Spotify and YouTube Music for Astra.
 
 The plugin is a `music_provider`: it reports what each connected service plays
 (`self.music.publish`) and answers Astra's media hub — like a track IN the
@@ -8,6 +8,10 @@ widget, the Dynamic Island and the assistant's media tools do the rest.
 Each service is an adapter under `src/services/`; the registry merges what they
 report into one snapshot and routes every request back to the adapter whose
 session key or item reference it names.
+
+Music in the browser (the Astra Music Bridge extension, VK Music, SoundCloud and the
+web players) is Astra's own since 0.2.9: Astra listens on the extension's port and
+plays «… в браузере» itself, so this plugin no longer does.
 """
 
 from __future__ import annotations
@@ -25,7 +29,6 @@ from astra_plugin_sdk import (
     MusicSession,
     Plugin,
     UiContribution,
-    tool,
     ui_call,
 )
 
@@ -42,7 +45,6 @@ from .registry import Registry
 from .settings import DEFAULTS, ERROR_KEYS, SettingsStore, validate_settings
 from .services.base import Context
 from .services.spotify import SpotifyAdapter
-from .services.wnp import WebNowPlayingAdapter
 from .services.yandex import YandexAdapter
 from .services.ytmusic import YouTubeMusicAdapter
 
@@ -55,7 +57,6 @@ LINKS = {
     "spotify_dashboard": "https://developer.spotify.com/dashboard",
     "pear": "https://github.com/pear-devs/pear-desktop",
     "ytmd": "https://ytmdesktop.app",
-    "wnp": "https://chromewebstore.google.com/detail/webnowplaying/jfakgfcdgpghbbefmdfjkbdlibjgnbli",
 }
 
 #: Every string `ui/settings.js` shows; resolved here, in Astra's language.
@@ -104,12 +105,7 @@ UI_KEYS = (
     "ui.ytmusic.browser",
     "ui.ytmusic.getPear",
     "ui.ytmusic.getYtmd",
-    "ui.wnp.help",
-    "ui.wnp.step1",
-    "ui.wnp.step2",
-    "ui.wnp.browsers",
-    "ui.wnp.limits",
-    "ui.wnp.get",
+    "ui.browserMoved",
 )
 
 #: `[config]` switch per adapter.
@@ -117,7 +113,6 @@ ENABLE_KEYS = {
     "yandex": "yandex_enabled",
     "spotify": "spotify_enabled",
     "ytmusic": "ytmusic_enabled",
-    "wnp": "web_players_enabled",
 }
 
 #: The settings each adapter reads when it starts; a change restarts it, and
@@ -126,7 +121,6 @@ RESTART_KEYS = {
     "yandex": (),
     "spotify": ("spotify_client_id", "spotify_redirect_port"),
     "ytmusic": ("pear_port", "ytmd_port"),
-    "wnp": ("wnp_port",),
 }
 
 
@@ -199,9 +193,8 @@ class MusicServices(Plugin):
             settings=lambda: self._settings,
             changed=self.registry.changed,
             open_url=self._open_url,
-            covered=self._covered,
         )
-        for adapter in (YandexAdapter(ctx), SpotifyAdapter(ctx), YouTubeMusicAdapter(ctx), WebNowPlayingAdapter(ctx)):
+        for adapter in (YandexAdapter(ctx), SpotifyAdapter(ctx), YouTubeMusicAdapter(ctx)):
             self.registry.add(adapter)
         self._started = False
 
@@ -238,14 +231,6 @@ class MusicServices(Plugin):
 
     def _publish(self, services: list[ServiceState], sessions: list[Session]) -> None:
         self.music.publish([_wire_service(s) for s in services], [_wire_session(s) for s in sessions])
-
-    def _covered(self, service_id: str) -> bool:
-        return any(
-            adapter.covers_web
-            and self.registry.is_enabled(adapter.adapter_id)
-            and any(s.service_id == service_id and s.status == "ready" for s in adapter.services())
-            for adapter in self.registry.adapters()
-        )
 
     @staticmethod
     def _open_url(url: str) -> None:
@@ -309,19 +294,9 @@ class MusicServices(Plugin):
             else:
                 preferred = self._settings["preferred_service"]
                 adapter = self.registry.for_play(request.service_id, request.session_key, preferred)
-            if isinstance(adapter, WebNowPlayingAdapter):
-                item = await adapter.play(
-                    request.item_ref,
-                    request.query,
-                    request.kind or TRACK,
-                    request.mode or "now",
-                    request.session_key,
-                    service_id=request.service_id,
-                )
-            else:
-                item = await adapter.play(
-                    request.item_ref, request.query, request.kind or TRACK, request.mode or "now", request.session_key
-                )
+            item = await adapter.play(
+                request.item_ref, request.query, request.kind or TRACK, request.mode or "now", request.session_key
+            )
         except MusicError as error:
             raise _refusal(error) from error
         # A session key Astra already knows, or none: the daemon turns it into a
@@ -332,53 +307,6 @@ class MusicServices(Plugin):
             (s.key for s in sessions if s.status == "playing"), sessions[0].key if sessions else ""
         )
         return MusicPlayed(item=_wire_item(item), session_key=key)
-
-    @tool(
-        "Read playlists, mixes, genres, and sections currently visible on the open browser music page "
-        "(VK Music, Yandex Music, YouTube Music, Spotify Web, SoundCloud)."
-    )
-    async def web_music_list_page(self, query: str = "", service: str = ""):
-        wnp = self.registry.adapter("wnp")
-        if not isinstance(wnp, WebNowPlayingAdapter) or not self.registry.is_enabled("wnp"):
-            return {"items": [], "error": "Web players integration is disabled."}
-        search_query = f"{service} {query}".strip() if service else query
-        items = await wnp.search(search_query, "playlist", 20)
-        return {
-            "items": [
-                {"title": i.title, "subtitle": i.subtitle, "kind": i.kind, "service": i.service_id}
-                for i in items
-            ]
-        }
-
-    @tool(
-        "Play a specific song, track, artist, playlist, mix, genre, new releases ('новинки'), or favorites in the browser music player "
-        "(VK Music, Yandex Music, YouTube Music, Spotify Web, SoundCloud). "
-        "Use this for any named track/song/playlist/genre/mix (e.g. query='она танцует', query='новинки', query='вк микс', query='плейлист дня 1'). "
-        "NEVER use this to like or unlike the currently playing track — use control_media(action='like'/'unlike') instead."
-    )
-    async def web_music_play(self, query: str, kind: str = "", service: str = ""):
-        wnp = self.registry.adapter("wnp")
-        if not isinstance(wnp, WebNowPlayingAdapter) or not self.registry.is_enabled("wnp"):
-            return {"ok": False, "error": "Web players integration is disabled."}
-        lower = (query or "").strip().lower()
-        if lower in {"лайк", "лайкни", "лайкни трек", "лайкни песню", "поставь лайк", "like", "like track", "like song"}:
-            sessions = wnp.sessions()
-            if sessions:
-                try:
-                    await wnp.control(sessions[0].key, "like", "")
-                    return {"ok": True, "action": "like", "title": sessions[0].title}
-                except MusicError as error:
-                    return {"ok": False, "error": error.message}
-        try:
-            item = await wnp.play("", query, kind or TRACK, "now", "", service_id=service)
-            return {
-                "ok": True,
-                "service": item.service_id,
-                "title": item.title,
-                "kind": item.kind,
-            }
-        except MusicError as error:
-            return {"ok": False, "error": error.message}
 
     # ── the settings panel ─────────────────────────────────────────────────────
     async def get_ui_contributions(self) -> list[UiContribution]:
@@ -478,11 +406,6 @@ class MusicServices(Plugin):
     @ui_call
     async def open_link(self, target: str = "", **_params):
         """Open one of the pages the settings page points at — by name, never a URL it sends."""
-        if target == "wnp":
-            from .extension_installer import install_extension  # noqa: PLC0415
-
-            install_extension()
-            return {"ok": True}
         url = LINKS.get(target)
         if url is None:
             return {"ok": False}

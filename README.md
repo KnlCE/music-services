@@ -10,12 +10,15 @@ Astra to "play … on Yandex Music" and she starts it.
 | **Yandex Music** | your Yandex account: the same remote-control channel (Ynison) the official apps use, so it works for the desktop app, the web player, your phone and a Station | ✓ | ✓ | ✓ |
 | **Spotify** | the Spotify Web API through **your own** developer app (Spotify allows nothing else) | ✓ | read + add | ✓ (control needs Premium) |
 | **YouTube Music** | the desktop player [Pear Desktop](https://github.com/pear-devs/pear-desktop) (API Server plugin) or [YouTube Music Desktop App](https://ytmdesktop.app) (Companion server) | ✓ | ✓ | ✓ |
-| **SoundCloud, VK Music, Deezer, …** | the free [WebNowPlaying](https://wnp.keifufu.dev/extension/getting-started) browser extension | where the site has it | — | — |
 
-Nothing here is an official API for Yandex Music, YouTube Music or VK: the
-plugin uses what their own apps use, and a service can change that without
-notice. VK Music has no usable API at all without your password, so it is
-reached only through the web player.
+Nothing here is an official API for Yandex Music or YouTube Music: the plugin
+uses what their own apps use, and a service can change that without notice.
+
+**Music in the browser** — VK Music, SoundCloud and the other music sites, each
+tab its own player, and «включи … в браузере» — is Astra's own since Astra
+0.2.9, through the Astra Music Bridge extension (Settings → Music in the
+browser). Earlier versions of this plugin listened for the extension on port
+6420; this one does not, and needs that Astra.
 
 ## Setting it up
 
@@ -27,8 +30,6 @@ language and brings connection instructions and settings together.
   the block shows, paste the Client ID into this plugin's settings, Connect.
 - **YouTube Music** — turn on the API Server (Pear Desktop) or the Companion
   server (YouTube Music Desktop App), then Connect and approve in the app.
-- **Web players** — install WebNowPlaying and add a custom adapter with the
-  port the block shows (6420 by default).
 
 Each service can be turned off in the plugin's settings.
 
@@ -37,8 +38,7 @@ Each service can be turned off in the plugin's settings.
 Sign-in tokens are kept in your system's credential store (Windows Credential
 Manager, the freedesktop Secret Service), or in a file only you can read when a
 Linux desktop has none — never in Astra's settings file. The plugin talks to the
-services and to players on `127.0.0.1`; the web-player socket accepts only the
-browser extension, not web pages.
+services and to players on `127.0.0.1`.
 
 ## Development
 

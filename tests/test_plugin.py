@@ -5,6 +5,8 @@ it is about, so nothing here polls the user's real players, reads their
 keyring or binds a port they use.
 """
 
+import json
+
 from astra_plugin_sdk.testing import Harness, fuzz_configs
 
 import pytest
@@ -83,7 +85,7 @@ def test_the_settings_page_is_handed_every_string_in_astras_language(credentials
         assert all(text != key for key, text in status["strings"].items())
         assert status["strings"]["ui.connect"] == "Подключить"
         ids = [s["id"] for s in status["services"]]
-        assert ids == ["yandex", "spotify", "ytmusic", "wnp"]
+        assert ids == ["yandex", "spotify", "ytmusic"]
         assert all(s["status"] == "disabled" and not s["enabled"] for s in status["services"])
 
 
@@ -142,16 +144,16 @@ def test_a_settings_change_restarts_only_the_adapter_that_reads_it(credentials, 
             pass
 
         adapter.start, adapter.stop = start, stop
-    config = {"yandex_enabled": True, "spotify_enabled": True, "ytmusic_enabled": True, "web_players_enabled": True}
+    config = {"yandex_enabled": True, "spotify_enabled": True, "ytmusic_enabled": True}
     with Harness(plugin).with_config(config) as h:
-        assert sorted(starts) == ["spotify", "wnp", "yandex", "ytmusic"]
+        assert sorted(starts) == ["spotify", "yandex", "ytmusic"]
         starts.clear()
         h.set_config({**config, "preferred_service": "spotify"})
         assert starts == []  # read per request, nothing to restart
-        h.set_config({**config, "preferred_service": "spotify", "wnp_port": 7000})
-        assert starts == ["wnp"]
+        h.set_config({**config, "preferred_service": "spotify", "pear_port": 27000})
+        assert starts == ["ytmusic"]
         starts.clear()
-        h.set_config({**config, "preferred_service": "spotify", "wnp_port": 7000, "ytmusic_enabled": False})
+        h.set_config({**config, "preferred_service": "spotify", "pear_port": 27000, "ytmusic_enabled": False})
         assert starts == []
         assert not plugin.registry.is_enabled("ytmusic")
 
@@ -176,8 +178,10 @@ def test_settings_fall_back_to_valid_astra_config_until_saved(credentials, setti
 @pytest.mark.parametrize(("patch", "errors"), [
     ([], {"_form": "invalidPayload"}),
     ({"access_token": "secret"}, {"_form": "unknownField"}),
-    ({"pear_port": 1000, "ytmd_port": True, "wnp_port": 65536},
-     {"pear_port": "invalidPort", "ytmd_port": "invalidPort", "wnp_port": "invalidPort"}),
+    ({"pear_port": 1000, "ytmd_port": True, "spotify_redirect_port": 65536},
+     {"pear_port": "invalidPort", "ytmd_port": "invalidPort", "spotify_redirect_port": "invalidPort"}),
+    # The browser bridge's settings went with it (Astra serves the extension since 0.2.9).
+    ({"wnp_port": 7000}, {"_form": "unknownField"}),
     ({"spotify_enabled": 1, "preferred_service": "wnp", "spotify_client_id": None},
      {"spotify_enabled": "invalidBoolean", "preferred_service": "invalidService", "spotify_client_id": "invalidClientId"}),
 ])
@@ -194,7 +198,7 @@ def test_settings_storage_failure_leaves_effective_settings_unchanged(credential
     settings_store.path.mkdir()
     with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         before = h.ui_call("settings.get").json["settings"]
-        assert h.ui_call("settings.save", settings={"wnp_port": 7000}).json == {
+        assert h.ui_call("settings.save", settings={"pear_port": 27000}).json == {
             "errors": {"_form": "ui.settings.saveFailed"},
         }
         assert h.ui_call("settings.get").json["settings"] == before
@@ -205,22 +209,32 @@ def test_settings_save_applies_only_affected_adapters(credentials, settings_stor
     events = []
     for adapter in plugin.registry.adapters():
         async def start(adapter=adapter):
-            events.append(("start", adapter.adapter_id, adapter.ctx.settings()["wnp_port"]))
+            events.append(("start", adapter.adapter_id, adapter.ctx.settings()["pear_port"]))
 
         async def stop(adapter=adapter):
             events.append(("stop", adapter.adapter_id))
 
         adapter.start, adapter.stop = start, stop
 
-    with Harness(plugin).with_config({**ALL_OFF, "web_players_enabled": True, "spotify_enabled": True}) as h:
+    with Harness(plugin).with_config({**ALL_OFF, "ytmusic_enabled": True, "spotify_enabled": True}) as h:
         events.clear()
         h.ui_call("settings.save", settings={"preferred_service": "spotify"})
         assert events == []
-        h.ui_call("settings.save", settings={"wnp_port": 7000})
-        assert events == [("stop", "wnp"), ("start", "wnp", 7000)]
+        h.ui_call("settings.save", settings={"pear_port": 27000})
+        assert events == [("stop", "ytmusic"), ("start", "ytmusic", 27000)]
         events.clear()
-        h.ui_call("settings.save", settings={"wnp_port": 8000, "web_players_enabled": False})
-        assert events == [("stop", "wnp")]
+        h.ui_call("settings.save", settings={"pear_port": 28000, "ytmusic_enabled": False})
+        assert events == [("stop", "ytmusic")]
         events.clear()
-        h.ui_call("settings.save", settings={"web_players_enabled": True})
-        assert events == [("start", "wnp", 8000)]
+        h.ui_call("settings.save", settings={"ytmusic_enabled": True})
+        assert events == [("start", "ytmusic", 28000)]
+
+
+def test_settings_saved_by_an_older_version_still_load(settings_store):
+    """The browser bridge's switch and port, saved before Astra took the extension
+    over, are dropped; the rest of the file still applies."""
+    settings_store.path.parent.mkdir(parents=True, exist_ok=True)
+    settings_store.path.write_text(
+        json.dumps({"web_players_enabled": True, "wnp_port": 7000, "pear_port": 27000}), encoding="utf-8"
+    )
+    assert settings_store.load() == {"pear_port": 27000}

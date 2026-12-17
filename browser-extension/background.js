@@ -47,6 +47,16 @@ const PLAYLIST_SEARCH_URLS = {
   soundcloud: (q) => `https://soundcloud.com/search/sets?q=${encodeURIComponent(q)}`,
 };
 
+// An artist's own page, as each site links it from its search results.
+const ARTIST_PAGE = {
+  vk: /^https:\/\/vk\.(ru|com)\/artist\/[^/?#]+/,
+  yandex: /^https:\/\/music\.yandex\.(ru|com|by|kz|uz)\/artist\/\d+/,
+  ytmusic: /^https:\/\/music\.youtube\.com\/(channel\/UC|browse\/UC)[\w-]+/,
+  spotify: /^https:\/\/open\.spotify\.com\/(intl-[a-z]+\/)?artist\/[A-Za-z0-9]+/,
+  // A SoundCloud account is one path segment; only the search results' own links count.
+  soundcloud: /^https:\/\/soundcloud\.com\/[^/?#]+\/?$/,
+};
+
 let socket = null;
 let connected = false;
 let reconnectTimer = null;
@@ -231,15 +241,65 @@ async function detachDebugger(target) {
   await chrome.debugger.detach(target).catch(() => {});
 }
 
+// Tabs the bridge is moving to another page (navigateMusicTab), each with what
+// to call once the new page's request goes out.
+const leavingTabs = new Map();
+
 function onDebuggerEvent(source, method, params) {
-  if (method !== "Fetch.requestPaused" || !debuggerTabs.has(source.tabId)) return;
+  if (!debuggerTabs.has(source.tabId)) return;
+  if (method === "Page.javascriptDialogOpening") {
+    // Only the «Leave site?» question, and only on the way to a page the bridge asked for.
+    if (params.type === "beforeunload" && leavingTabs.has(source.tabId)) {
+      chrome.debugger.sendCommand(source, "Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+    }
+    return;
+  }
+  if (method !== "Fetch.requestPaused") return;
+  const mainFrame = params.frameId === debuggerTabs.get(source.tabId);
   // "Aborted" cancels the navigation and keeps the music page (measured
   // 2026-12-08); any other failure would leave Chrome's error page in the tab.
-  const leaves = params.frameId === debuggerTabs.get(source.tabId) && !detectSiteFromUrl(params.request.url);
+  const leaves = mainFrame && !detectSiteFromUrl(params.request.url);
+  if (mainFrame && !leaves) leavingTabs.get(source.tabId)?.();
   const reply = leaves
     ? chrome.debugger.sendCommand(source, "Fetch.failRequest", { requestId: params.requestId, errorReason: "Aborted" })
     : chrome.debugger.sendCommand(source, "Fetch.continueRequest", { requestId: params.requestId });
   reply.catch(() => {});
+}
+
+// Moves a tab to another page of its site. A page the bridge clicked in (a click
+// through the debugger is the person's gesture) may ask «Leave site?» on the
+// way: YouTube Music does while it plays (2026-12-16), and the bridge's request
+// then stood behind a question nobody expected. The person asked Astra for the
+// new page, so the bridge answers that question, for this navigation only.
+// Without the debugger nothing was clicked that way, and the tab just moves.
+async function navigateMusicTab(tabId, props) {
+  const target = { tabId };
+  let attached = false;
+  if (chrome.debugger) {
+    try {
+      await attachDebugger(target);
+      attached = true;
+      await chrome.debugger.sendCommand(target, "Page.enable");
+    } catch {
+      if (attached) await detachDebugger(target);
+      attached = false;
+    }
+  }
+  if (!attached) {
+    await chrome.tabs.update(tabId, props);
+    return;
+  }
+  try {
+    const left = new Promise((resolve) => {
+      leavingTabs.set(tabId, resolve);
+      setTimeout(resolve, 3000);
+    });
+    await chrome.tabs.update(tabId, props);
+    await left;
+  } finally {
+    leavingTabs.delete(tabId);
+    await detachDebugger(target);
+  }
 }
 
 // Without the debugger permission chrome.debugger does not exist, and a
@@ -435,6 +495,59 @@ async function waitUntilAudible(tabId, timeoutMs = 3200) {
     await sleep(200);
   }
   return false;
+}
+
+async function findArtistPage(tabId, service, query) {
+  if (!chrome.scripting || !ARTIST_PAGE[service]) return "";
+  const res = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      args: [service, query, ARTIST_PAGE[service].source],
+      func: (svc, wanted, pattern) => {
+        const re = new RegExp(pattern);
+        const norm = (s) =>
+          String(s || "")
+            .toLowerCase()
+            .replace(/ё/g, "е")
+            .replace(/[^\p{L}\p{N}]+/gu, " ")
+            .trim();
+        const want = norm(wanted);
+        const scope = svc === "soundcloud" ? ".searchList__item a[href]" : "a[href]";
+        const links = [...document.querySelectorAll(scope)].filter((a) => {
+          const r = a.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && re.test(a.href);
+        });
+        const name = (a) => norm(a.innerText || a.getAttribute("aria-label") || a.title);
+        const pick =
+          links.find((a) => name(a) === want) ||
+          links.find((a) => want && name(a).includes(want)) ||
+          links[0];
+        return pick ? pick.href : "";
+      },
+    })
+    .catch(() => null);
+  const href = res && res[0] && typeof res[0].result === "string" ? res[0].result : "";
+  return href && ARTIST_PAGE[service].test(href) && detectSiteFromUrl(href)?.service === service ? href : "";
+}
+
+// The artist's radio on their page («Микс», «Моя волна», «Radio», «Station»), else nothing.
+function buildArtistRadioExpr() {
+  return `() => {
+    const re = /^(микс|радио|моя волна|волна|станция)|волн|радио|^(mix|radio|my vibe|vibe|station)\\b|\\bmix\\b|\\bradio\\b/i;
+    const label = (el) => (el.getAttribute("aria-label") || el.innerText || "").trim().replace(/\\s+/g, " ");
+    for (const el of document.querySelectorAll("button, [role=button], a[role=button]")) {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || !re.test(label(el))) continue;
+      el.scrollIntoView({ block: "center" });
+      const rr = el.getBoundingClientRect();
+      window.__astraLastTarget = el;
+      const x = Math.round(rr.left + rr.width / 2);
+      const y = Math.round(rr.top + rr.height / 2);
+      const hit = document.elementFromPoint(x, y);
+      return { found: true, x, y, hitMatches: Boolean(hit && (hit === el || el.contains(hit) || hit.contains(el))) };
+    }
+    return { found: false };
+  }`;
 }
 
 async function restorePreviousTab(musicTabId, previousTabId) {
@@ -1193,7 +1306,7 @@ async function prepareContextPage(tabId, service, action, query) {
     if (query) {
       const searchUrl = PLAYLIST_SEARCH_URLS[service] ? PLAYLIST_SEARCH_URLS[service](query) : "";
       if (searchUrl) {
-        await chrome.tabs.update(tabId, { url: searchUrl });
+        await navigateMusicTab(tabId, { url: searchUrl });
         await waitForTabComplete(tabId, 12000);
         await sleep(1100);
         await findAndOpenNamedPlaylist(tabId, service, query, 2500);
@@ -1753,6 +1866,9 @@ async function runPlayAction(payload) {
   let tabId = await findServiceTabId(service, payload.tabId ?? null);
 
   let navigated = false;
+  // A tab opened for this request stays in front: the person sees what plays. Only a tab that
+  // was already open in the background gives the front back.
+  let openedForRequest = false;
   let beforeTrack = "";
   let wasAudible = false;
 
@@ -1762,6 +1878,7 @@ async function runPlayAction(payload) {
     tabId = tab.id;
     chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
     navigated = true;
+    openedForRequest = true;
   } else {
     const currentTab = await chrome.tabs.get(tabId).catch(() => null);
     wasAudible = Boolean(currentTab && currentTab.audible);
@@ -1779,7 +1896,7 @@ async function runPlayAction(payload) {
       (action === "open" && !alreadyOnService);
 
     if (shouldNavigate) {
-      await chrome.tabs.update(tabId, { url, active: true });
+      await navigateMusicTab(tabId, { url, active: true });
       navigated = true;
     } else if (currentTab && !currentTab.active) {
       await chrome.tabs.update(tabId, { active: true });
@@ -1791,6 +1908,29 @@ async function runPlayAction(payload) {
     if (navigated) {
       const completed = await waitForTabComplete(tabId, 12000);
       if (!completed) return;
+    }
+
+    if (action === "artist" && query) {
+      // Astra sends the site's artist search; from it, the artist's own page.
+      if (!navigated) {
+        await navigateMusicTab(tabId, { url, active: true });
+        if (!(await waitForTabComplete(tabId, 12000))) return;
+      }
+      await waitForContentElement(tabId, service, "search", 6000);
+      await sleep(service === "vk" ? 700 : 500);
+      const artistPage = await findArtistPage(tabId, service, query);
+      if (artistPage) {
+        await navigateMusicTab(tabId, { url: artistPage });
+        if (!(await waitForTabComplete(tabId, 12000))) return;
+        await waitForPagePlayerReady(tabId, service, 8000);
+        await sleep(service === "vk" ? 900 : 600);
+      }
+      let clicked = { ok: false };
+      if (payload.kind === "wave") clicked = await trustedClickByEvaluator(tabId, buildArtistRadioExpr());
+      if (!clicked.ok) clicked = await trustedClickByEvaluator(tabId, buildActionPlayExpr(service, "playlist"));
+      if (!clicked.ok) await trustedClickByEvaluator(tabId, buildFindMainPlayExpr(false));
+      await waitForTrackStartOrChange(tabId, beforeTrack, wasAudible, 3500);
+      return;
     }
 
     if (action === "open") {
@@ -1974,7 +2114,7 @@ async function runPlayAction(payload) {
           ? PLAYLIST_SEARCH_URLS[service](query)
           : url;
       if (fallbackUrl) {
-        await chrome.tabs.update(tabId, { url: fallbackUrl, active: true });
+        await navigateMusicTab(tabId, { url: fallbackUrl, active: true });
         await waitForTabComplete(tabId, 10000);
         await waitForContentElement(tabId, service, action, 4500);
         await sleep(350);
@@ -1995,7 +2135,7 @@ async function runPlayAction(payload) {
   } finally {
     const stateResp = await sendMessageWithInject(tabId, { type: "REQUEST_STATE" });
     if (stateResp && stateResp.stateData) upsertPlayer(tabId, stateResp.stateData);
-    await restorePreviousTab(tabId, previousTabId);
+    if (!openedForRequest) await restorePreviousTab(tabId, previousTabId);
   }
 }
 

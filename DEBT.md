@@ -19,9 +19,9 @@ not been tried against a live service yet.
 
 - Status and refusal details are English; the settings page shows them under
   localized labels.
-- Extra publishes: Spotify calls `changed()` on every poll, WebNowPlaying on
-  every frame (including tabs it filters out). The registry's debounce bounds
-  the cost; a diff like YouTube Music's `_differs` would remove it.
+- Extra publishes: Spotify calls `changed()` on every poll. The registry's
+  debounce bounds the cost; a diff like YouTube Music's `_differs` would remove
+  it.
 - Yandex stores a refresh token and never uses it; an expired sign-in is
   reported, not renewed.
 - Spotify caches a track's liked state for the plugin's lifetime; a like
@@ -29,6 +29,3 @@ not been tried against a live service yet.
 - Pear Desktop and ytmdesktop tokens travel over plain http to
   `127.0.0.1:<port>` (the only transport those apps offer); whatever owns the
   port while the app is closed receives them.
-- The WebNowPlaying socket accepts any local program (only web pages are
-  refused by Origin); such a program can report players and receive their
-  commands. Inherent to the extension's protocol.
