@@ -170,15 +170,10 @@ class Processes:
         """Start ``exe`` so that it outlives this plugin."""
         if sys.platform != "win32":
             raise OSError("starting a desktop app is Windows-only here")
-        flags = (
-            subprocess.DETACHED_PROCESS
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-            | 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
-        )
-        try:
+        if not _in_job():
             subprocess.Popen(  # noqa: S603 — an installed app's own path and fixed arguments
                 [str(exe), *args],
-                creationflags=flags,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
                 close_fds=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -186,15 +181,34 @@ class Processes:
                 cwd=str(exe.parent),
             )
             return
-        except OSError as exc:
-            log.info("apps: the job does not let a child break away (%s); starting through WMI", type(exc).__name__)
-        # WMI's own host creates the process, outside this plugin's job.
-        command = subprocess.list2cmdline([str(exe), *args])
-        script = (
-            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-            "-Arguments @{ CommandLine = $env:ASTRA_APP_COMMAND; CurrentDirectory = $env:ASTRA_APP_DIR }; "
-            "exit $r.ReturnValue"
-        )
+        # A child of a job dies with it, and asking to break away is not enough:
+        # under Astra the venv's launcher nests its own job in Astra's, and a
+        # CREATE_BREAKAWAY_FROM_JOB child stayed in a job and died when the
+        # plugin restarted (measured 2026-12-19). WMI's own host creates the
+        # process, outside every job of this plugin.
+        _start_through_wmi(exe, args)
+
+
+def _in_job() -> bool:
+    """True when this process belongs to a job object (Astra runs plugins in one)."""
+    import ctypes  # noqa: PLC0415
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    inside = ctypes.c_int(0)
+    ok = kernel32.IsProcessInJob(ctypes.c_void_p(kernel32.GetCurrentProcess()), None, ctypes.byref(inside))
+    return bool(ok) and bool(inside.value)
+
+
+def _start_through_wmi(exe: Path, args: list[str]) -> None:
+    """Have WMI's own host start ``exe``: a process outside every job of this one."""
+    command = subprocess.list2cmdline([str(exe), *args])
+    script = (
+        "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        "-Arguments @{ CommandLine = $env:ASTRA_APP_COMMAND; CurrentDirectory = $env:ASTRA_APP_DIR }; "
+        "exit $r.ReturnValue"
+    )
+    try:
         done = subprocess.run(  # noqa: S603
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
             env={**os.environ, "ASTRA_APP_COMMAND": command, "ASTRA_APP_DIR": str(exe.parent)},
@@ -205,8 +219,10 @@ class Processes:
             timeout=15,
             check=False,
         )
-        if done.returncode != 0:
-            raise OSError(f"WMI did not start the app ({done.returncode})")
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("WMI did not answer") from exc
+    if done.returncode != 0:
+        raise OSError(f"WMI did not start the app ({done.returncode})")
 
 
 # --- DevTools ---------------------------------------------------------------------------
@@ -329,9 +345,9 @@ class App:
             raise FileNotFoundError(self.spec.name)
         async with self._starting:
             await self._stop(exe)
-            self._processes.start(exe, args)
+            await asyncio.to_thread(self._processes.start, exe, args)
 
-    async def open(self, args: list[str], wait: float) -> Opened:
+    async def open(self, args: list[str], wait: float, mark: str = "location.href") -> Opened:
         """The app's page, handing ``args`` (a deep link) to the app.
 
         A running app with our port gets ``args`` as a second start, which hands
@@ -346,17 +362,17 @@ class App:
             page = await self._devtools.page(self.spec.port, self.spec.page)
             if page is not None and self._pids(exe):
                 try:
-                    before = str(await page.evaluate("location.href") or "")
+                    before = str(await page.evaluate(mark) or "")
                 except (RuntimeError, asyncio.TimeoutError):
                     before = ""
                 if args:
-                    self._processes.start(exe, args)
+                    await asyncio.to_thread(self._processes.start, exe, args)
                 return Opened(page, before)
             if page is not None:
                 await page.close()  # someone else's DevTools on our port: not ours to drive
                 raise OSError(f"port {self.spec.port} is taken")
             await self._stop(exe)
-            self._processes.start(exe, [port, *args])
+            await asyncio.to_thread(self._processes.start, exe, [port, *args])
         return Opened(await self.wait_page(wait), None)
 
     async def attach(self) -> Optional[Page]:
@@ -396,7 +412,9 @@ async def until(page: Page, expression: str, wait: float, clock: Callable[[], fl
 Steps = Callable[[Page, Opened], Awaitable[bool]]
 
 
-async def drive(app: App, args: list[str], steps: Steps, spawn: Callable[[Any], None]) -> Optional[bool]:
+async def drive(
+    app: App, args: list[str], steps: Steps, spawn: Callable[[Any], None], mark: str = "location.href"
+) -> Optional[bool]:
     """Open ``app`` with ``args`` and run ``steps`` on its page, once.
 
     ``True``: it played. ``False``: it did not. ``None``: the app is still
@@ -405,7 +423,7 @@ async def drive(app: App, args: list[str], steps: Steps, spawn: Callable[[Any], 
     """
 
     async def run() -> bool:
-        opened = await app.open(args, BACKGROUND_WAIT)
+        opened = await app.open(args, BACKGROUND_WAIT, mark)
         if opened.page is None:
             return False
         try:

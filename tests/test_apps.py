@@ -10,6 +10,7 @@ from yandex_music.ynison.models import ynison_state as ys
 from src import apps
 from src.apps import App, AppSpec, Opened, drive
 from src.model import LIKE, NEXT_UP, NO_ACTIVE_DEVICE, NOT_SUPPORTED, PREMIUM_REQUIRED, UNLIKE, Item, MusicError
+from src.registry import Registry
 from src.services.base import Context
 from src.services.spotify import SpotifyAdapter
 from src.services import yandex
@@ -236,10 +237,10 @@ class BarPage:
 
     async def evaluate(self, script):
         if script == yandex._bar_script():
-            return {"href": f"/album/222/track/{self.track}", "liked": self.liked, "playing": True,
+            return {"href": f"/album/track?albumId=222&trackId={self.track}", "liked": self.liked, "playing": True,
                     "title": "Песня", "artist": "Группа"}
         if "like.click()" in script:
-            if f"'/track/' + \"{self.track}\"" not in script:
+            if json.dumps(self.track) not in script:
                 return "moved"
             want = "true" if '!== "true"' in script else "false"
             if self.liked != want:
@@ -278,8 +279,11 @@ def view(track="111", liked=False):
 
 
 def test_the_yandex_apps_player_bar_reads_as_what_it_plays():
-    raw = {"href": "/album/222/track/111", "liked": "true", "playing": True, "title": "Песня", "artist": "Группа"}
+    raw = {"href": "/album/track?albumId=222&trackId=111", "liked": "true", "playing": True,
+           "title": "Песня", "artist": "Группа"}
     assert _app_view(raw) == view(liked=True)
+    assert _app_view({**raw, "href": "/album/222/track/111"}) == view(liked=True)  # the site's spelling
+    assert _app_view({**raw, "href": "/album/track?albumId=222&trackId=x"}) is None
     assert _app_view({**raw, "liked": None}).liked is None
     # A podcast's page, a playlist, or no bar at all: nothing to like.
     assert _app_view({**raw, "href": "/playlists/lk.1"}) is None
@@ -336,6 +340,34 @@ def test_a_like_after_the_app_moved_on_goes_to_the_song_astra_showed():
     a._app_view = view("111")
     run(a.control(APP_SESSION, LIKE, ""))
     assert a._client.added == ["111"]
+
+
+def test_a_like_on_the_yandex_app_session_reaches_the_yandex_adapter():
+    registry = Registry(publish=lambda *_: None)
+    a = YandexAdapter(ctx(FakeApps()))
+    registry.add(a)
+    registry._enabled[a.adapter_id] = True
+    assert registry.for_session(APP_SESSION) is a
+
+
+class WavePage:
+    """The app's player bar after a wave's link: ``songs`` are what it shows, read by read."""
+
+    def __init__(self, *songs):
+        self.songs = list(songs)
+
+    async def evaluate(self, script):
+        song = self.songs.pop(0) if len(self.songs) > 1 else self.songs[0]
+        return f'!== "{song}"' not in script
+
+
+def test_a_wave_counts_as_playing_once_the_bar_moves_to_another_song(monkeypatch):
+    monkeypatch.setattr(yandex, "APP_NAVIGATE_WAIT", 0)
+    monkeypatch.setattr(yandex, "APP_PLAY_WAIT", 0)
+    steps = yandex._wave_steps()
+    # The page does not move for a wave: only the bar's song tells it started.
+    assert run(steps(WavePage("/album/track?albumId=2&trackId=9"), Opened(None, "/album/track?albumId=2&trackId=1")))
+    assert not run(steps(WavePage("/album/track?albumId=2&trackId=1"), Opened(None, "/album/track?albumId=2&trackId=1")))
 
 
 def test_the_yandex_app_session_takes_only_likes():

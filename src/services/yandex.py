@@ -227,7 +227,7 @@ APP_PLAYER_BAR = '[class*="PlayerBar"]'
 #: not list the desktop app among the account's devices (measured 2026-12-08),
 #: so without this a song the app plays has no like. The bar's parts carry the
 #: app's own test ids; the heart says whether it is on in ``aria-pressed``.
-APP_SESSION = "yandex-app"
+APP_SESSION = "yandex.app"  # "<adapter>.<…>": the registry routes a session by its first part
 APP_BAR = '[data-test-id="PLAYERBAR_DESKTOP"]'
 APP_BAR_TRACK = 'a[data-test-id="TRACK_TITLE"]'
 APP_BAR_LIKE = '[data-test-id="LIKE_BUTTON"]'
@@ -325,16 +325,30 @@ def _bar_script() -> str:
     )
 
 
+def _app_track(href: str) -> Optional[tuple[str, str]]:
+    """``(album id, track id)`` of a track link in the app: the app writes
+    ``/album/track?albumId=…&trackId=…``, the site ``/album/…/track/…``."""
+    found = _APP_TRACK_HREF.search(href)
+    if found is not None:
+        return found.group(1), found.group(2)
+    parts = urllib.parse.urlsplit(href)
+    if not parts.path.rstrip("/").endswith("/album/track"):
+        return None
+    query = urllib.parse.parse_qs(parts.query)
+    album, track = (query.get("albumId") or [""])[0], (query.get("trackId") or [""])[0]
+    return (album, track) if _DIGITS.fullmatch(album) and _DIGITS.fullmatch(track) else None
+
+
 def _app_view(raw: Any) -> Optional[AppView]:
     if not isinstance(raw, dict):
         return None
-    found = _APP_TRACK_HREF.search(str(raw.get("href") or ""))
+    found = _app_track(str(raw.get("href") or ""))
     if found is None:
         return None
     liked = raw.get("liked")
     return AppView(
-        track_id=found.group(2),
-        album_id=found.group(1),
+        track_id=found[1],
+        album_id=found[0],
         title=str(raw.get("title") or ""),
         artist=str(raw.get("artist") or ""),
         playing=bool(raw.get("playing")),
@@ -348,7 +362,9 @@ def _press_heart_script(track_id: str, liked: bool) -> str:
     return (
         f"(() => {{ const bar = document.querySelector({json.dumps(APP_BAR)}); if (!bar) return '';"
         f" const a = bar.querySelector({json.dumps(APP_BAR_TRACK)}), like = bar.querySelector({json.dumps(APP_BAR_LIKE)});"
-        f" if (!a || !like || !(a.getAttribute('href') || '').endsWith('/track/' + {json.dumps(track_id)})) return 'moved';"
+        f" const id = {json.dumps(track_id)}, h = a ? (a.getAttribute('href') || '') : '';"
+        " const shown = h.endsWith('/track/' + id) || new URLSearchParams(h.split('?')[1] || '').get('trackId') === id;"
+        " if (!like || !shown) return 'moved';"
         f" if (like.getAttribute('aria-pressed') !== {json.dumps(str(liked).lower())}) like.click(); return 'pressed'; }})()"
     )
 
@@ -359,6 +375,32 @@ def _heart_script(liked: bool) -> str:
         f"(() => {{ const like = document.querySelector({json.dumps(APP_BAR + ' ' + APP_BAR_LIKE)});"
         f" return !!like && like.getAttribute('aria-pressed') === {json.dumps(str(liked).lower())}; }})()"
     )
+
+
+def _bar_track_script() -> str:
+    """The link of the song the app's player bar shows (``''`` for none)."""
+    return (
+        f"(() => {{ const a = document.querySelector({json.dumps(APP_BAR + ' ' + APP_BAR_TRACK)});"
+        " return a ? (a.getAttribute('href') || '') : ''; })()"
+    )
+
+
+def _wave_steps():
+    """What to do once a wave's link went in. The app starts a wave by itself
+    and its page stays where it was, so the sign is the bar: another song,
+    playing (``Opened.before`` is the bar's song when the link went in)."""
+
+    async def steps(page: Page, opened: Opened) -> bool:
+        script = (
+            f"(() => {{ const bar = document.querySelector({json.dumps(APP_BAR)}); if (!bar) return false;"
+            f" const a = bar.querySelector({json.dumps(APP_BAR_TRACK)}), h = a ? (a.getAttribute('href') || '') : '';"
+            f" const labels = {json.dumps(list(APP_PAUSE_LABELS), ensure_ascii=False)};"
+            " const on = [...bar.querySelectorAll('button[aria-label]')].some(x => labels.includes(x.getAttribute('aria-label')));"
+            f" return on && h !== '' && h !== {json.dumps(opened.before or '')}; }})()"
+        )
+        return bool(await until(page, script, APP_NAVIGATE_WAIT + APP_PLAY_WAIT))
+
+    return steps
 
 
 def _app_steps(scope: str, part: str, title: str, press: bool):
@@ -578,7 +620,10 @@ class YandexAdapter(Adapter):
             return None
         from yandex_music.ynison import utils  # noqa: PLC0415
 
-        return utils.get_active_device(self._state)
+        device = utils.get_active_device(self._state)
+        # Ynison keeps naming a device that has gone ("Device not found" when it
+        # is sent a queue): an offline one plays nothing.
+        return None if device is None or device.is_offline else device
 
     def _available_device(self):
         device = self._active_device()
@@ -1156,14 +1201,18 @@ class YandexAdapter(Adapter):
             item = _track_item(tracks[0], self._likes)
             _, _, ident = split_ref(item.ref)
         link, part = _app_link(ref_kind, ident)
-        steps = _app_steps(
-            APP_TRACK_CONTROLS if ref_kind == TRACK else APP_PAGE_CONTROLS,
-            part,
-            item.title if ref_kind == TRACK else "",
-            press=ref_kind != WAVE,  # play-vibe starts the wave by itself
-        )
+        if ref_kind == WAVE:
+            steps, mark = _wave_steps(), _bar_track_script()
+        else:
+            steps = _app_steps(
+                APP_TRACK_CONTROLS if ref_kind == TRACK else APP_PAGE_CONTROLS,
+                part,
+                item.title if ref_kind == TRACK else "",
+                press=True,
+            )
+            mark = "location.href"
         try:
-            played = await drive(app, [link], steps, self._spawn)
+            played = await drive(app, [link], steps, self._spawn, mark)
         except OSError as exc:
             raise MusicError(UNAVAILABLE, f"Yandex Music's app did not start: {exc}") from exc
         if played is False:
