@@ -359,6 +359,18 @@ class App:
             self._processes.start(exe, [port, *args])
         return Opened(await self.wait_page(wait), None)
 
+    async def attach(self) -> Optional[Page]:
+        """The app's page when it already runs with our port; never starts or
+        restarts anything (reading what the app plays must not)."""
+        exe = self.exe()
+        if exe is None or not self.spec.port:
+            return None
+        page = await self._devtools.page(self.spec.port, self.spec.page)
+        if page is not None and not self._pids(exe):
+            await page.close()  # someone else's DevTools on our port
+            return None
+        return page
+
     async def wait_page(self, wait: float) -> Optional[Page]:
         until = self._clock() + wait
         while True:

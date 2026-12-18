@@ -9,6 +9,10 @@ not been tried against a live service yet.
   (`TrackModalControls_controlsContainer`, `PageHeaderBase_controls`,
   `PlayerBar`) and its own play / pause labels: an app update that renames
   them stops the press (the request then answers "did not start playing").
+- What the Yandex Music app plays (for its like) is read from its player bar
+  every 2 s by the app's test ids (`PLAYERBAR_DESKTOP`, `TRACK_TITLE`,
+  `LIKE_BUTTON` with `aria-pressed`). Read from the app's bundle, not yet
+  against a running app. Without them the app's song has no heart in Astra.
 - The DevTools port stays open on 127.0.0.1 while the app runs; any program
   of this user can drive the app through it.
 - A start slower than a play request (13 s) answers at once and finishes in

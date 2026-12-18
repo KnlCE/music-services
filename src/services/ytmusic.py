@@ -50,6 +50,7 @@ from ..model import (
     UNAVAILABLE,
     UNLIKE,
     VOLUME,
+    WAVE,
     Item,
     MusicError,
     ServiceState,
@@ -246,6 +247,23 @@ APP_NUDGE = 3.0
 APP_POLL = 0.4
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _LIST_ID = re.compile(r"[A-Za-z0-9_-]{2,64}")
+
+
+#: The radio YouTube Music's "Start radio" makes from one song.
+SONG_RADIO = "RDAMVM"
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _names(query: str, name: str) -> bool:
+    """True when ``query`` names the artist ``name``: its words, maybe among
+    others ("Oasis radio"). A song title that only finds some artist does not."""
+    q, n = _words(query), _words(name)
+    if not n:
+        return False
+    return any(q[i:i + len(n)] == n for i in range(len(q) - len(n) + 1)) and (q == n or len("".join(n)) >= 3)
 
 
 def _watch_url(video_id: str, playlist_id: Optional[str]) -> str:
@@ -690,6 +708,15 @@ class YouTubeMusicAdapter(Adapter):
             return [ident], None
         api = self._searcher()
         try:
+            if kind == WAVE:
+                if not _LIST_ID.fullmatch(ident):
+                    raise MusicError(NOT_FOUND, f"not a YouTube Music radio: {ident!r}")
+                seed = ident.removeprefix(SONG_RADIO) if ident.startswith(SONG_RADIO) else ""
+                if _VIDEO_ID.fullmatch(seed):  # a song's radio starts with the song
+                    watch = await asyncio.to_thread(api.get_watch_playlist, seed, None, PLAY_MAX_TRACKS, True)
+                else:
+                    watch = await asyncio.to_thread(api.get_watch_playlist, None, ident, PLAY_MAX_TRACKS)
+                return [t["videoId"] for t in watch.get("tracks") or [] if t.get("videoId")], ident
             if kind == ALBUM:
                 album = await asyncio.to_thread(api.get_album, ident)
                 ids = [t["videoId"] for t in album.get("tracks") or [] if t.get("videoId")]
@@ -703,9 +730,36 @@ class YouTubeMusicAdapter(Adapter):
                 songs = artist.get("songs") or {}
                 ids = [s["videoId"] for s in songs.get("results") or [] if s.get("videoId")]
                 return ids, (songs.get("browseId") or "").removeprefix("VL") or None
+        except MusicError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise MusicError(UNAVAILABLE, f"YouTube Music did not answer: {exc}") from exc
         raise MusicError(NOT_SUPPORTED, f"YouTube Music cannot play a '{kind}' yet")
+
+    async def _radio(self, query: str) -> Item:
+        """YouTube Music's own radio for ``query``, as its "Start radio" makes
+        one: the artist's when the query names an artist, else the radio of
+        the song it finds."""
+        if not query.strip():
+            raise MusicError(NOT_SUPPORTED, "YouTube Music starts a radio from an artist or a song: name one")
+        try:
+            rows = await asyncio.to_thread(self._searcher().search, query, "artists", None, 1)
+        except Exception as exc:  # noqa: BLE001
+            raise MusicError(UNAVAILABLE, f"YouTube Music search failed: {exc}") from exc
+        for row in rows or []:
+            name = row.get("artist", "") or row.get("title", "")
+            radio = row.get("radioId") or ""
+            if row.get("resultType") == "artist" and _LIST_ID.fullmatch(radio) and _names(query, name):
+                return Item(ref=make_ref(SERVICE, WAVE, radio), kind=WAVE, title=name, subtitle="Radio",
+                            artwork_url=_thumb(row.get("thumbnails")), service_id=SERVICE)
+        found = await self.search(query, TRACK, 1)
+        if not found:
+            raise MusicError(NOT_FOUND, f"Nothing on YouTube Music matches '{query}'")
+        song = found[0]
+        _, _, video_id = split_ref(song.ref)
+        return Item(ref=make_ref(SERVICE, WAVE, SONG_RADIO + video_id), kind=WAVE, title=song.title,
+                    subtitle=f"Radio · {song.subtitle}" if song.subtitle else "Radio",
+                    artwork_url=song.artwork_url, service_id=SERVICE)
 
     # --- Pear's queue ---------------------------------------------------------------
     @staticmethod
@@ -766,7 +820,9 @@ class YouTubeMusicAdapter(Adapter):
             if exc.code != NO_ACTIVE_DEVICE or app is None or mode in (NEXT_UP, END) or session_key:
                 raise
             return await self._play_in_app(app, ref, query, kind)
-        if not ref:
+        if not ref and kind == WAVE:
+            first = await self._radio(query)
+        elif not ref:
             found = await self.search(query, kind or TRACK, 1)
             if not found:
                 raise MusicError(NOT_FOUND, f"Nothing on YouTube Music matches '{query}'")
@@ -821,6 +877,9 @@ class YouTubeMusicAdapter(Adapter):
             if item_kind == QUEUE:
                 raise MusicError(NO_ACTIVE_DEVICE, "Open a YouTube Music desktop app first.")
             item = Item(ref=ref, kind=item_kind, title="", service_id=SERVICE)
+        elif kind == WAVE:
+            item = await self._radio(query)
+            _, item_kind, ident = split_ref(item.ref)
         else:
             found = await self.search(query, kind or TRACK, 1)
             if not found:

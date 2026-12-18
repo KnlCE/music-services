@@ -19,13 +19,19 @@ plugin starts the service's own desktop app on this computer and plays there
   start with a DevTools port on `127.0.0.1`: the plugin opens the track's page
   and presses its play button. An app you opened yourself is restarted once
   with that port. While it runs, other programs on this computer can reach the
-  app through the port too.
+  app through the port too. Yandex's remote control does not list the desktop
+  app, so the plugin reads what the app plays from its player bar; a like in
+  Astra presses the app's own heart.
 - **Spotify** starts on the track's link, which plays it; a running Spotify is
   restarted, because it only shows a link's page. Needs the Spotify sign-in
   below for the search; without Premium, albums and playlists go to the tab.
 
 With no app installed, or the setting off, the plugin says nothing can play
 here and Astra plays the request in a browser tab.
+
+**Radio.** "Play my wave" starts Yandex Music's My Wave. On YouTube Music a
+radio starts from what you name, as its own "Start radio" does: an artist's
+radio when you name an artist, otherwise the radio of the song found.
 
 Nothing here is an official API for Yandex Music or YouTube Music: the plugin
 uses what their own apps use, and a service can change that without notice.

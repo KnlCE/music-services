@@ -9,10 +9,11 @@ from yandex_music.ynison.models import ynison_state as ys
 
 from src import apps
 from src.apps import App, AppSpec, Opened, drive
-from src.model import NEXT_UP, NO_ACTIVE_DEVICE, PREMIUM_REQUIRED, Item, MusicError
+from src.model import LIKE, NEXT_UP, NO_ACTIVE_DEVICE, NOT_SUPPORTED, PREMIUM_REQUIRED, UNLIKE, Item, MusicError
 from src.services.base import Context
 from src.services.spotify import SpotifyAdapter
-from src.services.yandex import YandexAdapter, _app_link
+from src.services import yandex
+from src.services.yandex import APP_SESSION, AppView, YandexAdapter, _app_link, _app_view
 from src.services import ytmusic
 from src.services.ytmusic import YouTubeMusicAdapter, _app_steps, _watch_url
 
@@ -172,6 +173,18 @@ def test_a_page_the_app_closes_is_a_failed_play_not_a_crash():
 
 
 # --- Yandex ---------------------------------------------------------------------------------
+def test_attaching_reads_a_running_app_and_never_starts_one():
+    procs = FakeProcesses(running=[7])
+    page = FakePage()
+    assert run(app(procs, FakeDevTools(procs, page=page)).attach()) is page
+    assert procs.started == [] and procs.stopped == []
+    # Nothing on the port, or a page that is not our app's: nothing to read.
+    assert run(app(FakeProcesses(), FakeDevTools(FakeProcesses())).attach()) is None
+    other = FakePage()
+    assert run(app(FakeProcesses(), FakeDevTools(FakeProcesses(), page=other)).attach()) is None
+    assert other.closed
+
+
 def test_a_yandex_deep_link_carries_only_ids():
     assert _app_link("track", "111:222") == ("yandexmusic://album/222/track/111", "111")
     assert _app_link("playlist", "5:1003") == ("yandexmusic://users/5/playlists/1003", "1003")
@@ -210,6 +223,144 @@ def yandex_state(active: bool, offline_phone: bool):
         devices=[ys.Device(info=ys.DeviceInfo(device_id="phone", title="Phone"), is_offline=offline_phone)],
         active_device_id_optional="phone" if active else "",
     )
+
+
+class BarPage:
+    """The Yandex app's page: a player bar showing one track, with a heart."""
+
+    def __init__(self, track="111", liked="false"):
+        self.track = track
+        self.liked = liked
+        self.clicks = 0
+        self.closed = False
+
+    async def evaluate(self, script):
+        if script == yandex._bar_script():
+            return {"href": f"/album/222/track/{self.track}", "liked": self.liked, "playing": True,
+                    "title": "Песня", "artist": "Группа"}
+        if "like.click()" in script:
+            if f"'/track/' + \"{self.track}\"" not in script:
+                return "moved"
+            want = "true" if '!== "true"' in script else "false"
+            if self.liked != want:
+                self.liked = want
+                self.clicks += 1
+            return "pressed"
+        for want in (True, False):
+            if script == yandex._heart_script(want):
+                return self.liked == str(want).lower()
+        raise AssertionError(script)
+
+    async def close(self):
+        self.closed = True
+
+
+class AttachedApp(FakeApp):
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+
+    async def attach(self):
+        return self.page
+
+
+class Likes:
+    def __init__(self):
+        self.added: list[str] = []
+
+    async def users_likes_tracks_add(self, track_id):
+        self.added.append(track_id)
+        return True
+
+
+def view(track="111", liked=False):
+    return AppView(track_id=track, album_id="222", title="Песня", artist="Группа", playing=True, liked=liked)
+
+
+def test_the_yandex_apps_player_bar_reads_as_what_it_plays():
+    raw = {"href": "/album/222/track/111", "liked": "true", "playing": True, "title": "Песня", "artist": "Группа"}
+    assert _app_view(raw) == view(liked=True)
+    assert _app_view({**raw, "liked": None}).liked is None
+    # A podcast's page, a playlist, or no bar at all: nothing to like.
+    assert _app_view({**raw, "href": "/playlists/lk.1"}) is None
+    assert _app_view(None) is None
+
+
+def test_what_the_yandex_app_plays_is_a_session_with_a_like():
+    a = YandexAdapter(ctx(FakeApps()))
+    a._app_view = view()
+    [s] = a.sessions()
+    assert (s.key, s.this_device, s.track_ref, s.liked) == (APP_SESSION, True, "yandex:track:111:222", False)
+    assert "ru.yandex.desktop.music" in s.exclusive_app_hints and s.controls == {LIKE, UNLIKE}
+
+
+def test_ynisons_session_for_the_apps_song_is_not_shown_twice():
+    a = YandexAdapter(ctx(FakeApps()))
+    a._state = ys.PutYnisonStateResponse(
+        player_state=ys.PlayerState(
+            status=ys.PlayingStatus(progress_ms=0, duration_ms=180_000, paused=False, playback_speed=1.0),
+            player_queue=ys.PlayerQueue(
+                current_playable_index=0,
+                playable_list=[ys.Playable(playable_id="111", album_id_optional="222",
+                                           playable_type=ys.PlayablePlayableType.TRACK, title="Песня")],
+                options=ys.PlayerStateOptions(repeat_mode=ys.PlayerStateOptionsRepeatMode.NONE),
+            ),
+        ),
+        devices=[ys.Device(info=ys.DeviceInfo(device_id="pc", title="PC", type=ys.DeviceType.WEB_DESKTOP), volume=0.5)],
+        active_device_id_optional="pc",
+    )
+    a._app_view = view("111")
+    assert [s.key for s in a.sessions()] == [APP_SESSION]
+    # Another song on another device is another playback.
+    a._app_view = view("999")
+    assert [s.key for s in a.sessions()] == [APP_SESSION, "yandex"]
+
+
+def test_a_like_for_the_yandex_app_presses_the_apps_own_heart():
+    page = BarPage()
+    apps_ = FakeApps()
+    apps_.yandex = AttachedApp(page)
+    a = YandexAdapter(ctx(apps_))
+    a._app_view = view()
+    run(a.control(APP_SESSION, LIKE, ""))  # no API client: only the app's heart can do it
+    assert (page.clicks, page.closed, a._app_view.liked, "111" in a._likes) == (1, True, True, True)
+    run(a.control(APP_SESSION, LIKE, ""))  # already on: not pressed off again
+    assert page.clicks == 1
+
+
+def test_a_like_after_the_app_moved_on_goes_to_the_song_astra_showed():
+    apps_ = FakeApps()
+    apps_.yandex = AttachedApp(BarPage(track="999"))
+    a = YandexAdapter(ctx(apps_))
+    a._client = Likes()
+    a._app_view = view("111")
+    run(a.control(APP_SESSION, LIKE, ""))
+    assert a._client.added == ["111"]
+
+
+def test_the_yandex_app_session_takes_only_likes():
+    a = YandexAdapter(ctx(FakeApps()))
+    a._app_view = view()
+    with pytest.raises(MusicError) as refused:
+        run(a.control(APP_SESSION, "pause", ""))
+    assert refused.value.code == NOT_SUPPORTED
+
+
+def test_the_yandex_app_watcher_reads_the_bar_and_lets_go_when_stopped(monkeypatch):
+    monkeypatch.setattr(yandex, "APP_WATCH", 0)
+    page = BarPage()
+    apps_ = FakeApps()
+    apps_.yandex = AttachedApp(page)
+    a = YandexAdapter(ctx(apps_))
+
+    async def scenario():
+        task = asyncio.ensure_future(a._watch_app())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    run(scenario())
+    assert a._app_view == view() and page.closed
 
 
 def test_yandex_plays_in_this_computers_app_when_nothing_plays_anywhere(monkeypatch):
