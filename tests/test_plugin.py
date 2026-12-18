@@ -5,6 +5,7 @@ it is about, so nothing here polls the user's real players, reads their
 keyring or binds a port they use.
 """
 
+import asyncio
 import json
 
 from astra_plugin_sdk.testing import Harness, fuzz_configs
@@ -87,6 +88,18 @@ def test_the_settings_page_is_handed_every_string_in_astras_language(credentials
         ids = [s["id"] for s in status["services"]]
         assert ids == ["yandex", "spotify", "ytmusic"]
         assert all(s["status"] == "disabled" and not s["enabled"] for s in status["services"])
+
+
+def test_the_settings_page_reads_settings_while_services_restart(credentials, settings_store):
+    # A service restart holds the settings lock; the page's read must not wait
+    # for it (the page gives up after 10 s and shows nothing but an error).
+    plugin = MusicServices(credentials, settings_store)
+
+    async def read_while_locked():
+        async with plugin._settings_lock:
+            return await asyncio.wait_for(plugin.settings_get(), 1)
+
+    assert "settings" in asyncio.run(read_while_locked())
 
 
 def test_a_service_that_is_off_cannot_be_connected(credentials, settings_store):

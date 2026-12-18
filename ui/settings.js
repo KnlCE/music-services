@@ -15,6 +15,18 @@ const POLL_MS = 2000;
 // in-range value on the way to the one being typed, and a saved port restarts
 // its service.
 const TYPING_MS = 900;
+// The one text the page holds itself: what it says when the plugin does not
+// answer and so cannot hand it any strings. Polling goes on, so it retries.
+const UNREACHABLE = {
+  en: "The plugin didn't answer. Trying again…",
+  ru: 'Плагин не ответил. Пробую ещё раз…',
+  uk: 'Плагін не відповів. Пробую ще раз…',
+};
+const OUTDATED = {
+  en: 'This page needs a newer Astra.',
+  ru: 'Для этой страницы нужна более новая Астра.',
+  uk: 'Для цієї сторінки потрібна новіша Астра.',
+};
 
 const state = {
   strings: {},
@@ -38,18 +50,28 @@ try {
   let timer = null;
   const typing = {};
 
-  async function refresh() {
-    try {
-      const answer = await astra.callBackend('services_status', {});
-      const prefs = await astra.callBackend('settings.get', {});
-      state.strings = {...answer.strings, ...prefs.strings};
-      state.services = answer.services || [];
-      state.settings = prefs.settings;
-      document.documentElement.lang = answer.language || 'en';
-      state.errors._page = '';
-    } catch (error) {
-      state.errors._page = 'ui.failed';
+  // One load at a time: a plugin that does not answer holds a call for the
+  // bridge's 10 s, and the 2 s poll would stack them up behind it.
+  let loading = null;
+  const refresh = () => (loading ??= load().finally(() => { loading = null; }));
+
+  // The services and the settings arrive apart, so one that fails does not
+  // take the other off the page.
+  async function load() {
+    const [status, prefs] = await Promise.allSettled([
+      astra.callBackend('services_status', {}),
+      astra.callBackend('settings.get', {}),
+    ]);
+    if (status.status === 'fulfilled') {
+      state.strings = {...state.strings, ...status.value.strings};
+      state.services = status.value.services || [];
+      document.documentElement.lang = status.value.language || 'en';
     }
+    if (prefs.status === 'fulfilled') {
+      state.strings = {...state.strings, ...prefs.value.strings};
+      state.settings = prefs.value.settings;
+    }
+    state.errors._page = status.status === 'fulfilled' && prefs.status === 'fulfilled' ? '' : 'ui.failed';
     render();
   }
 
@@ -68,7 +90,7 @@ try {
   }
 
   // ── settings: saved as they change ───────────────────────────────────────
-  const value = key => (key in state.draft ? state.draft[key] : state.settings[key]);
+  const value = key => (key in state.draft ? state.draft[key] : state.settings?.[key]);
 
   async function save(patch) {
     Object.assign(state.draft, patch);
@@ -238,7 +260,8 @@ try {
 
   function service(s) {
     const enable = ENABLE[s.id];
-    const on = enable ? !!value(enable) : true;
+    // Before the settings arrive, whether a service is on comes with the service.
+    const on = enable ? (state.settings ? !!value(enable) : s.enabled !== false) : true;
     return h(ui.Card, {key: s.id, variant: 'subtle', padding: 'md', className: 'ms-service'},
       h(ui.SettingRow, {
         label: h('span', {className: 'ms-name'}, s.name, badge(s)),
@@ -249,6 +272,15 @@ try {
   }
 
   function render() {
+    if (!('ui.intro' in state.strings)) {
+      // Nothing from the plugin yet, strings included: no keys on screen, only
+      // why, in Astra's language (the bridge sets it on <html>).
+      const lang = (document.documentElement.lang || 'en').slice(0, 2);
+      const tree = h('div', {className: 'ms-body'},
+        state.errors._page ? h('p', {className: 'ms-note', role: 'status'}, UNREACHABLE[lang] || UNREACHABLE.en) : null);
+      if (root) root.render(tree); else root = ui.mount(container, tree);
+      return;
+    }
     const ready = !!state.settings;
     const tree = h('div', {className: 'ms-body'},
       h('p', {className: 'ms-lead'}, t('ui.intro')),
@@ -275,5 +307,7 @@ try {
     root.unmount();
   }, {once: true});
 } catch (error) {
-  container.textContent = 'Update Astra to use this page. ' + 'ui.failed';
+  // No UI Kit (an Astra older than the manifest allows) or a bug: no strings either.
+  const lang = (document.documentElement.lang || 'en').slice(0, 2);
+  container.textContent = OUTDATED[lang] || OUTDATED.en;
 }

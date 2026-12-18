@@ -50,6 +50,9 @@ from .services.yandex import YandexAdapter
 from .services.ytmusic import YouTubeMusicAdapter
 
 log = logging.getLogger(__name__)
+
+# A settings-page call still running after this long is logged (the page gives up at 10 s).
+UI_CALL_SLOW = 8.0
 # httpx logs every request at INFO; the Pear poll alone is six lines every eight seconds.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -312,6 +315,21 @@ class MusicServices(Plugin):
         return MusicPlayed(item=_wire_item(item), session_key=key)
 
     # ── the settings panel ─────────────────────────────────────────────────────
+    async def handle_ui_call(self, method: str, params_json: str):
+        # The SDK hands a failed call back to the page without a word in this
+        # log, and the page gives up on a call after 10 s: say both here, so a
+        # section that only shows "didn't work" leaves a trace (method names only).
+        slow = asyncio.get_running_loop().call_later(
+            UI_CALL_SLOW, log.warning, "settings page: %s still running after %s s", method, UI_CALL_SLOW
+        )
+        try:
+            return await super().handle_ui_call(method, params_json)
+        except Exception as exc:
+            log.warning("settings page: %s failed: %s", method, type(exc).__name__)
+            raise
+        finally:
+            slow.cancel()
+
     async def get_ui_contributions(self) -> list[UiContribution]:
         return [
             UiContribution(
@@ -335,12 +353,13 @@ class MusicServices(Plugin):
             "ui.settings.save", "ui.settings.saved",
             *(f"config.{key}.{suffix}" for key in DEFAULTS for suffix in ("title", "description")),
         )
-        async with self._settings_lock:
-            return {
-                "settings": self._settings.copy(),
-                "language": self.language,
-                "strings": {key: self.i18n.t(key) for key in keys},
-            }
+        # Not under ``_settings_lock``: that is held while services restart,
+        # and reading needs no lock (``_settings`` is replaced whole, never edited).
+        return {
+            "settings": self._settings.copy(),
+            "language": self.language,
+            "strings": {key: self.i18n.t(key) for key in keys},
+        }
 
     @ui_call("settings.save")
     async def settings_save(self, settings=None, **_params):

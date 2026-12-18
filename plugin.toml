@@ -7,7 +7,7 @@ min_astra_version = "0.2.9"
 id = "music-services"
 name = "Music Services"
 version = "0.1.0"
-description = "Yandex Music, Spotify and YouTube Music in Astra's music player: play track, playlist, mix, genre, favorites, like and search by voice (включи трек, песню, плейлист, новинки, микс, лайк)."
+description = "Yandex Music, Spotify and YouTube Music in Astra's music player: tracks, playlists, waves and radio by voice, in the service's own app or the browser; like, queue and search."
 author = "KNICE"
 license = "MIT"
 
