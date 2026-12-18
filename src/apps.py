@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
+import websockets
+from websockets.exceptions import WebSocketException
 
 log = logging.getLogger(__name__)
 
@@ -218,6 +220,23 @@ class Page:
     async def evaluate(self, expression: str) -> Any:
         self._next += 1
         ident = self._next
+        try:
+            await self._send(ident, expression)
+        except (WebSocketException, OSError) as exc:
+            raise RuntimeError("the page closed") from exc
+        while True:
+            try:
+                message = json.loads(await asyncio.wait_for(self._ws.recv(), 5.0))
+            except (WebSocketException, OSError) as exc:
+                raise RuntimeError("the page closed") from exc
+            if message.get("id") != ident:
+                continue  # an event
+            result = message.get("result") or {}
+            if "exceptionDetails" in result:
+                raise RuntimeError("the page threw")
+            return (result.get("result") or {}).get("value")
+
+    async def _send(self, ident: int, expression: str) -> None:
         await self._ws.send(
             json.dumps(
                 {
@@ -232,14 +251,6 @@ class Page:
                 }
             )
         )
-        while True:
-            message = json.loads(await asyncio.wait_for(self._ws.recv(), 5.0))
-            if message.get("id") != ident:
-                continue  # an event
-            result = message.get("result") or {}
-            if "exceptionDetails" in result:
-                raise RuntimeError("the page threw")
-            return (result.get("result") or {}).get("value")
 
     async def close(self) -> None:
         try:
@@ -264,7 +275,6 @@ class DevTools:
         address = (target or {}).get("webSocketDebuggerUrl", "")
         if not address.startswith(f"ws://127.0.0.1:{port}/"):
             return None
-        import websockets  # noqa: PLC0415
 
         try:
             ws = await websockets.connect(address, max_size=None, open_timeout=3)
@@ -388,6 +398,8 @@ async def drive(app: App, args: list[str], steps: Steps, spawn: Callable[[Any], 
             return False
         try:
             return await steps(opened.page, opened)
+        except RuntimeError:  # the page threw, or the app closed it
+            return False
         finally:
             await opened.page.close()
 

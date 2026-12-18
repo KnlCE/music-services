@@ -146,6 +146,29 @@ def test_a_quick_play_answers_with_its_outcome():
     assert run(drive(app(procs, FakeDevTools(procs)), [], not_played, lambda _c: None)) is False
 
 
+def test_a_page_the_app_closes_is_a_failed_play_not_a_crash():
+    from websockets.exceptions import ConnectionClosedError
+
+    from src.apps import Page
+
+    class ClosedSocket:
+        async def send(self, _data):
+            raise ConnectionClosedError(None, None)
+
+        async def close(self):
+            pass
+
+    with pytest.raises(RuntimeError):
+        run(Page(ClosedSocket()).evaluate("1"))
+
+    procs = FakeProcesses()
+
+    async def steps(page, opened):
+        raise RuntimeError("the page closed")
+
+    assert run(drive(app(procs, FakeDevTools(procs)), [], steps, lambda _c: None)) is False
+
+
 # --- Yandex ---------------------------------------------------------------------------------
 def test_a_yandex_deep_link_carries_only_ids():
     assert _app_link("track", "111:222") == ("yandexmusic://album/222/track/111", "111")
