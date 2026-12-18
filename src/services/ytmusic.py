@@ -236,6 +236,14 @@ class _Ytmd:
 
 #: How long the app's player may take to start the page it was sent to.
 APP_PLAY_WAIT = 30.0
+#: A page still not on the track this long after it was sent there is sent again,
+#: at most ``APP_SENDS`` times: a freshly started app reloads its own last track a
+#: moment after its page is up, over the one it was sent to.
+APP_RESEND = 4.0
+APP_SENDS = 3
+#: The track loaded but did not start (autoplay held back) for this long: press play.
+APP_NUDGE = 3.0
+APP_POLL = 0.4
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _LIST_ID = re.compile(r"[A-Za-z0-9_-]{2,64}")
 
@@ -249,17 +257,44 @@ def _watch_url(video_id: str, playlist_id: Optional[str]) -> str:
     return url
 
 
-def _app_steps(url: str, video_id: str):
+def _app_steps(url: str, video_id: str, clock=time.monotonic):
     """Send the app's page to ``url`` (YouTube Music starts a watch page by
     itself) and wait until its player plays that track."""
+    send = f"(() => {{ location.href = {json.dumps(url)}; return true; }})()"
+    state = (
+        "(() => { const v = document.querySelector('video');"
+        f" return JSON.stringify({{own: location.href.includes({json.dumps(video_id)}),"
+        " playing: !!v && !v.paused && v.currentTime > 0,"
+        " held: !!v && v.paused && document.readyState === 'complete'}); })()"
+    )
+    press = "(() => { const v = document.querySelector('video'); return !!v && v.play().then(() => true, () => false); })()"
+
+    async def run(page: Page, script: str) -> Any:
+        try:
+            return await page.evaluate(script)
+        except (RuntimeError, asyncio.TimeoutError):  # mid-navigation
+            return None
 
     async def steps(page: Page, _opened: Opened) -> bool:
-        await page.evaluate(f"(() => {{ location.href = {json.dumps(url)}; return true; }})()")
-        playing = (
-            "(() => { const v = document.querySelector('video');"
-            f" return !!v && !v.paused && v.currentTime > 0 && location.href.includes({json.dumps(video_id)}); }})()"
-        )
-        return bool(await until(page, playing, APP_PLAY_WAIT))
+        end = clock() + APP_PLAY_WAIT
+        sent_at, sends, held_since = 0.0, 0, None
+        while clock() < end:
+            now = clock()
+            seen = json.loads(await run(page, state) or "{}")
+            if seen.get("own") and seen.get("playing"):
+                return True
+            if not seen.get("own"):
+                held_since = None
+                if sends < APP_SENDS and (sends == 0 or now - sent_at >= APP_RESEND):
+                    await run(page, send)
+                    sent_at, sends = now, sends + 1
+            elif seen.get("held"):
+                held_since = held_since if held_since is not None else now
+                if now - held_since >= APP_NUDGE:
+                    await run(page, press)
+                    held_since = None
+            await asyncio.sleep(APP_POLL)
+        return False
 
     return steps
 

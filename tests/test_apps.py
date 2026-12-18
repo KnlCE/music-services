@@ -1,6 +1,7 @@
 """Desktop apps: starting one with its DevTools port, and each adapter's choice to play there."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,8 @@ from src.model import NEXT_UP, NO_ACTIVE_DEVICE, PREMIUM_REQUIRED, Item, MusicEr
 from src.services.base import Context
 from src.services.spotify import SpotifyAdapter
 from src.services.yandex import YandexAdapter, _app_link
-from src.services.ytmusic import YouTubeMusicAdapter, _watch_url
+from src.services import ytmusic
+from src.services.ytmusic import YouTubeMusicAdapter, _app_steps, _watch_url
 
 EXE = Path("C:/Apps/Music/Music.exe")
 
@@ -275,6 +277,71 @@ def test_a_youtube_music_watch_address_carries_only_ids():
     assert _watch_url("dQw4w9WgXcQ", "x&y=1") == "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
     with pytest.raises(MusicError):
         _watch_url("abc&list=1", None)
+
+
+class YouTubeMusicPage:
+    """A YouTube Music app page: ``resumes`` sends are overridden by the app's own
+    last track; a loaded track starts only if ``autoplay``, else on a press."""
+
+    def __init__(self, resumes=0, autoplay=True):
+        self.resumes = resumes
+        self.autoplay = autoplay
+        self.own = False
+        self.playing = False
+        self.sends = 0
+        self.presses = 0
+
+    async def evaluate(self, script):
+        if "location.href =" in script:
+            self.sends += 1
+            if self.resumes:
+                self.resumes -= 1  # the app's resume lands over this send
+            else:
+                self.own, self.playing = True, self.autoplay
+            return True
+        if ".play()" in script:
+            self.presses += 1
+            self.playing = self.own
+            return True
+        return json.dumps({"own": self.own, "playing": self.playing, "held": self.own and not self.playing})
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        self.now += 1.0  # each look at the clock is a second later
+        return self.now
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr(ytmusic.asyncio, "sleep", no_wait)
+
+
+def test_youtube_music_sends_the_page_again_over_the_apps_own_resume(quick):
+    page = YouTubeMusicPage(resumes=1)
+    steps = _app_steps("https://music.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", Clock())
+    assert run(steps(page, Opened(page, None))) is True
+    assert page.sends == 2 and page.presses == 0
+
+
+def test_youtube_music_presses_play_when_autoplay_holds_the_track(quick):
+    page = YouTubeMusicPage(autoplay=False)
+    steps = _app_steps("https://music.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", Clock())
+    assert run(steps(page, Opened(page, None))) is True
+    assert page.sends == 1 and page.presses == 1
+
+
+def test_youtube_music_gives_up_on_an_app_that_never_takes_the_page(quick):
+    page = YouTubeMusicPage(resumes=99)
+    steps = _app_steps("https://music.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", Clock())
+    assert run(steps(page, Opened(page, None))) is False
+    assert page.sends == ytmusic.APP_SENDS
 
 
 # --- Spotify ------------------------------------------------------------------------------------
