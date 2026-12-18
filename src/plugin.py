@@ -32,6 +32,7 @@ from astra_plugin_sdk import (
     ui_call,
 )
 
+from .apps import Apps
 from .credentials import Credentials
 from .model import (
     NOT_FOUND,
@@ -193,6 +194,7 @@ class MusicServices(Plugin):
             settings=lambda: self._settings,
             changed=self.registry.changed,
             open_url=self._open_url,
+            apps=Apps(),
         )
         for adapter in (YandexAdapter(ctx), SpotifyAdapter(ctx), YouTubeMusicAdapter(ctx)):
             self.registry.add(adapter)
@@ -223,6 +225,9 @@ class MusicServices(Plugin):
             ):
                 await self.registry.restart(adapter_id)
         await self.registry.apply(enabled)
+        if previous.get("play_in_apps") != settings["play_in_apps"]:
+            # Whether YouTube Music can play without its API depends on it.
+            self.registry.changed()
 
     async def on_shutdown(self):
         async with self._settings_lock:

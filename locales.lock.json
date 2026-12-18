@@ -3,6 +3,8 @@
     "ru": {
       "config.pear_port.description": "2b74bba45c88",
       "config.pear_port.title": "c553d31821a6",
+      "config.play_in_apps.description": "9c0131f087fa",
+      "config.play_in_apps.title": "6c3e3a0fbe94",
       "config.preferred_service.description": "efe076a81327",
       "config.preferred_service.title": "52bdcf1ee927",
       "config.spotify_client_id.description": "46e16d36a046",
@@ -72,6 +74,8 @@
     "uk": {
       "config.pear_port.description": "2b74bba45c88",
       "config.pear_port.title": "c553d31821a6",
+      "config.play_in_apps.description": "9c0131f087fa",
+      "config.play_in_apps.title": "6c3e3a0fbe94",
       "config.preferred_service.description": "efe076a81327",
       "config.preferred_service.title": "52bdcf1ee927",
       "config.spotify_client_id.description": "46e16d36a046",

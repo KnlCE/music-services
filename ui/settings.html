@@ -11,6 +11,9 @@
   .ms-field { display: grid; gap: 6px; margin: 12px 0; }
   .ms-field label { font-weight: 600; }
   .ms-field small { color: var(--color-text-muted, inherit); }
+  .ms-toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 16px; margin: 4px 0; }
+  .ms-toggle label { font-weight: 600; }
+  .ms-toggle small { grid-column: 1 / -1; color: var(--color-text-muted, inherit); }
   .ms-page {
     --ms-edge: color-mix(in srgb, currentColor 28%, transparent);
     --ms-fill: color-mix(in srgb, currentColor 8%, transparent);

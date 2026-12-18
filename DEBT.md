@@ -3,6 +3,20 @@
 What the adversarial review of 2026-10-13 graded S3 and left, plus what has
 not been tried against a live service yet.
 
+## Desktop apps (`src/apps.py`)
+
+- The Yandex Music app's play button is found by class-name prefixes
+  (`TrackModalControls_controlsContainer`, `PageHeaderBase_controls`,
+  `PlayerBar`) and its own play / pause labels: an app update that renames
+  them stops the press (the request then answers "did not start playing").
+- The DevTools port stays open on 127.0.0.1 while the app runs; any program
+  of this user can drive the app through it.
+- A start slower than a play request (13 s) answers at once and finishes in
+  the background; a failure there is only logged.
+- Not tried against a live app yet: a Yandex album, artist, playlist or wave
+  page (only a track was), whether the app page's address carries the ids
+  `_navigated_script` waits for, Spotify's restart from a running app.
+
 ## Not verified live
 
 - **Yandex "My Wave"** starts a RADIO queue that names its rotor session

@@ -7,9 +7,25 @@ Astra to "play … on Yandex Music" and she starts it.
 
 | Service | How Astra reaches it | Like | Queue | Search & play |
 |---|---|---|---|---|
-| **Yandex Music** | your Yandex account: the same remote-control channel (Ynison) the official apps use, so it works for the desktop app, the web player, your phone and a Station | ✓ | ✓ | ✓ |
+| **Yandex Music** | your Yandex account: the remote-control channel (Ynison) the official apps use, for whichever app, web player, phone or Station is open; with none open, the desktop app on this computer (below) | ✓ | ✓ | ✓ |
 | **Spotify** | the Spotify Web API through **your own** developer app (Spotify allows nothing else) | ✓ | read + add | ✓ (control needs Premium) |
 | **YouTube Music** | the desktop player [Pear Desktop](https://github.com/pear-devs/pear-desktop) (API Server plugin) or [YouTube Music Desktop App](https://ytmdesktop.app) (Companion server) | ✓ | ✓ | ✓ |
+
+**With nothing open** — no player a service could be told to play in — the
+plugin starts the service's own desktop app on this computer and plays there
+(Windows; *Play in desktop apps* in the settings, on by default):
+
+- **Yandex Music** and **YouTube Music** (Pear Desktop / th-ch's YouTube Music)
+  start with a DevTools port on `127.0.0.1`: the plugin opens the track's page
+  and presses its play button. An app you opened yourself is restarted once
+  with that port. While it runs, other programs on this computer can reach the
+  app through the port too.
+- **Spotify** starts on the track's link, which plays it; a running Spotify is
+  restarted, because it only shows a link's page. Needs the Spotify sign-in
+  below for the search; without Premium, albums and playlists go to the tab.
+
+With no app installed, or the setting off, the plugin says nothing can play
+here and Astra plays the request in a browser tab.
 
 Nothing here is an official API for Yandex Music or YouTube Music: the plugin
 uses what their own apps use, and a service can change that without notice.

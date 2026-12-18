@@ -160,7 +160,7 @@ try {
     ];
   }
 
-  function field(key, type) {
+  function field(key, type, labelled = false) {
     const name = 'config.' + key;
     const value = state.draft[key] ?? state.settings[key];
     const change = event => {
@@ -170,6 +170,12 @@ try {
       render();
     };
     const props = {id: key, disabled: !!state.busy, 'aria-describedby': `${key}-help`, [type === 'text' || type === 'number' ? 'onInput' : 'onChange']: change};
+    if (type === 'checkbox' && labelled) {
+      return h('div', {className: 'ms-toggle', key},
+        h('label', {htmlFor: key}, t(name + '.title')),
+        h('input', {...props, type, role: 'switch', className: 'ms-switch', checked: value}),
+        h('small', {id: `${key}-help`}, t(name + '.description')));
+    }
     if (type === 'checkbox') {
       return h('input', {...props, type, role: 'switch', className: 'ms-switch',
         'aria-label': t(name + '.title'), 'aria-describedby': undefined, checked: value});
@@ -221,6 +227,7 @@ try {
       h('p', {className: 'ms-detail'}, t('ui.browserMoved')),
       state.errors._page ? h('p', {className: 'ms-detail', role: 'alert'}, t(state.errors._page)) : null,
       ...cards,
+      state.settings ? field('play_in_apps', 'checkbox', true) : null,
       state.settings ? field('preferred_service', 'select') : null,
       state.settings ? h('details', {className: 'ms-advanced'}, h('summary', null, t('ui.settings.advanced')),
         ...['spotify_redirect_port', 'pear_port', 'ytmd_port'].map(key => field(key, 'number'))) : null,

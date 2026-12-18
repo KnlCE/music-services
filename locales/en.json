@@ -10,6 +10,8 @@
   "config.spotify_client_id.description": "From your own app on developer.spotify.com. The \"Music services\" block in Settings shows how to make one.",
   "config.ytmusic_enabled.title": "YouTube Music",
   "config.ytmusic_enabled.description": "Through the Pear Desktop or YouTube Music Desktop App player on this computer.",
+  "config.play_in_apps.title": "Play in desktop apps",
+  "config.play_in_apps.description": "Starts the installed Yandex Music, Spotify or YouTube Music app and plays there; an open app may restart. Without an app, music plays in a browser tab.",
   "config.preferred_service.title": "Service for \"play …\"",
   "config.preferred_service.description": "Where Astra looks for music when you don't name a service and nothing is playing. auto: the first connected one.",
   "config.spotify_redirect_port.title": "Spotify sign-in port",

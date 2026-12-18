@@ -24,6 +24,7 @@ import asyncio
 import base64
 import hashlib
 import logging
+import re
 import secrets as _secrets
 import socket
 import time
@@ -121,6 +122,9 @@ def redirect_uri(port: int) -> str:
 
 #: What the settings page and Astra say while nobody is signed in.
 NOT_SIGNED_IN = "Not signed in. Press Connect and allow Astra on Spotify's page."
+
+
+_TRACK_URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
 
 
 class SpotifyAdapter(Adapter):
@@ -545,18 +549,37 @@ class SpotifyAdapter(Adapter):
             item = Item(ref=ref, kind=ref.split(":")[1], title="", service_id=SERVICE)
         if item.kind not in (TRACK, ALBUM, ARTIST, PLAYLIST):
             raise MusicError(NOT_SUPPORTED, "Spotify can play a track, an album, an artist or a playlist")
-        device_id = await self._target_device()
-        params = {"device_id": device_id} if device_id else None
-        if mode in (NEXT_UP, END):
-            if item.kind != TRACK:
-                raise MusicError(NOT_SUPPORTED, "Spotify can only queue single tracks")
-            await self._api("POST", "/me/player/queue", params={"uri": item.ref, **(params or {})})
-        elif item.kind == TRACK:
-            await self._api("PUT", "/me/player/play", params=params, json={"uris": [item.ref]})
-        else:
-            await self._api("PUT", "/me/player/play", params=params, json={"context_uri": item.ref})
+        try:
+            device_id = await self._target_device()
+            params = {"device_id": device_id} if device_id else None
+            if mode in (NEXT_UP, END):
+                if item.kind != TRACK:
+                    raise MusicError(NOT_SUPPORTED, "Spotify can only queue single tracks")
+                await self._api("POST", "/me/player/queue", params={"uri": item.ref, **(params or {})})
+            elif item.kind == TRACK:
+                await self._api("PUT", "/me/player/play", params=params, json={"uris": [item.ref]})
+            else:
+                await self._api("PUT", "/me/player/play", params=params, json={"context_uri": item.ref})
+        except MusicError as exc:
+            # No Spotify open, or an account Spotify Connect will not take orders
+            # from: this computer's app, started on the track, plays it.
+            if exc.code not in (NO_ACTIVE_DEVICE, PREMIUM_REQUIRED) or mode in (NEXT_UP, END) or session_key:
+                raise
+            await self._play_in_app(item, exc)
         self._poke()
         return item
+
+    async def _play_in_app(self, item: Item, refused: MusicError) -> None:
+        """Start Spotify's desktop app on the track. A running Spotify takes a
+        track link as a page to show, so it is restarted: started with one, it
+        plays it."""
+        app = self.desktop_app(SERVICE)
+        if app is None or item.kind != TRACK or not _TRACK_URI.fullmatch(item.ref):
+            raise refused
+        try:
+            await app.start_with([f"--uri={item.ref}"])
+        except OSError as exc:
+            raise MusicError(UNAVAILABLE, f"Spotify did not start: {exc}") from exc
 
     async def _target_device(self) -> str:
         """The device to play on: the active one, else this computer, else any."""

@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import random
+import re
 import time
+import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -57,6 +60,7 @@ from ..model import (
     make_ref,
     split_ref,
 )
+from ..apps import App, Opened, Page, drive, until
 from .base import Adapter, Context
 from .common import BROWSER_HINTS, https
 
@@ -208,6 +212,92 @@ def _wrap(request):
 
 #: What the settings page and Astra say while nobody is signed in.
 NOT_SIGNED_IN = "Not signed in. Press Connect and enter the code on Yandex's page."
+
+
+#: The app's own words for its play and pause buttons, in each of its languages
+#: (its ``player-actions.play`` / ``player-actions.pause`` strings).
+APP_PLAY_LABELS = ("Воспроизведение", "Playback", "Ойнату", "Ijro")
+APP_PAUSE_LABELS = ("Пауза", "Pause", "Pauza", "Үзіліс")
+#: Where the play button of what a deep link shows sits: a track opens over its
+#: album's page in a card of its own; anything else is the page itself.
+APP_TRACK_CONTROLS = '[class*="TrackModalControls_controlsContainer"]'
+APP_PAGE_CONTROLS = '[class*="PageHeaderBase_controls"]'
+APP_PLAYER_BAR = '[class*="PlayerBar"]'
+#: How long the app may take to start playing once its button is pressed.
+APP_PLAY_WAIT = 6.0
+#: How long a running app's page may take to follow a deep link, and to settle.
+APP_NAVIGATE_WAIT = 10.0
+APP_SETTLE = 0.8
+_DIGITS = re.compile(r"[0-9]+")
+_STATION = re.compile(r"[a-z]+:[A-Za-z0-9_.-]+")
+
+
+def _app_link(kind: str, ident: str) -> tuple[str, str]:
+    """The app's deep link for a reference, and the part of the page's address
+    that shows the link has opened. A track's ``ident`` must carry its album."""
+    if kind == TRACK:
+        track_id, _, album_id = ident.partition(":")
+        if _DIGITS.fullmatch(track_id) and _DIGITS.fullmatch(album_id):
+            return f"yandexmusic://album/{album_id}/track/{track_id}", track_id
+    elif kind in (ALBUM, ARTIST):
+        if _DIGITS.fullmatch(ident):
+            return f"yandexmusic://{kind}/{ident}", ident
+    elif kind == PLAYLIST:
+        uid, _, playlist_kind = ident.partition(":")
+        if _DIGITS.fullmatch(uid) and _DIGITS.fullmatch(playlist_kind):
+            return f"yandexmusic://users/{uid}/playlists/{playlist_kind}", playlist_kind
+    elif kind == WAVE:
+        if _STATION.fullmatch(ident):
+            return "yandexmusic://play-vibe?" + urllib.parse.urlencode({"seeds": ident}), ""
+    else:
+        raise MusicError(NOT_SUPPORTED, f"Yandex Music's app cannot open a '{kind}'")
+    raise MusicError(NOT_FOUND, f"not a Yandex Music {kind}: {ident!r}")
+
+
+def _navigated_script(part: str, before: str) -> str:
+    """True once a running app's page has followed the deep link."""
+    return (
+        f"(() => {{ const href = location.href, part = {json.dumps(part)};"
+        f" return href !== {json.dumps(before)} || (part !== '' && href.includes(part)); }})()"
+    )
+
+
+def _press_script(scope: str) -> str:
+    """Press the play button in ``scope``; ``'pressed'`` once it has."""
+    return (
+        f"(() => {{ const box = document.querySelector({json.dumps(scope)}); if (!box) return '';"
+        f" const labels = {json.dumps(list(APP_PLAY_LABELS), ensure_ascii=False)};"
+        " const b = [...box.querySelectorAll('button[aria-label]')]"
+        ".find(x => labels.includes(x.getAttribute('aria-label')));"
+        " if (!b) return ''; b.click(); return 'pressed'; })()"
+    )
+
+
+def _playing_script(title: str) -> str:
+    """True while the app's player bar plays (it offers Pause), showing ``title`` if one is given."""
+    return (
+        f"(() => {{ const bar = document.querySelector({json.dumps(APP_PLAYER_BAR)}); if (!bar) return false;"
+        f" const labels = {json.dumps(list(APP_PAUSE_LABELS), ensure_ascii=False)};"
+        " const on = [...bar.querySelectorAll('button[aria-label]')]"
+        ".some(x => labels.includes(x.getAttribute('aria-label')));"
+        f" const title = {json.dumps(title, ensure_ascii=False)};"
+        " return on && (title === '' || bar.textContent.includes(title)); })()"
+    )
+
+
+def _app_steps(scope: str, part: str, title: str, press: bool):
+    """What to do on the app's page once a deep link went in."""
+
+    async def steps(page: Page, opened: Opened) -> bool:
+        if opened.before is not None:
+            if not await until(page, _navigated_script(part, opened.before), APP_NAVIGATE_WAIT):
+                return False
+            await asyncio.sleep(APP_SETTLE)  # the old page's buttons may linger a moment
+        if press and not await until(page, _press_script(scope), APP_NAVIGATE_WAIT * 3):
+            return False
+        return bool(await until(page, _playing_script(title), APP_PLAY_WAIT))
+
+    return steps
 
 
 class YandexAdapter(Adapter):
@@ -419,7 +509,8 @@ class YandexAdapter(Adapter):
             return None
         own_id = self._ynison.device_id if self._ynison is not None else ""
         for d in self._state.devices or ():
-            if d.info and d.info.device_id and d.info.device_id != own_id:
+            # Ynison keeps an account's old connections; an offline one plays nothing.
+            if d.info and d.info.device_id and d.info.device_id != own_id and not d.is_offline:
                 return d
         return None
 
@@ -764,6 +855,18 @@ class YandexAdapter(Adapter):
     async def play(self, ref: str, query: str, kind: str, mode: str, session_key: str) -> Item:
         from yandex_music.ynison.models import ynison_state  # noqa: PLC0415
 
+        # Nothing of this account plays anywhere: this computer's app plays it.
+        # Ynison never lists the desktop app or a browser tab, so it cannot be
+        # asked to; something already playing (a phone, a speaker) is.
+        app = self.desktop_app(SERVICE)
+        if (
+            app is not None
+            and self._active_device() is None
+            and mode not in (NEXT_UP, END)
+            and not session_key
+            and not ref.startswith(f"{SERVICE}:{QUEUE}:")
+        ):
+            return await self._play_in_app(app, ref, query, kind)
         player = self._require_player(allow_inactive_device=True)
         if self._active_device() is None:
             device = self._available_device()
@@ -847,6 +950,45 @@ class YandexAdapter(Adapter):
         if label and ref_kind != TRACK:
             first.subtitle = f"{label} · {first.subtitle}" if first.subtitle else label
         return first
+
+    async def _play_in_app(self, app: App, ref: str, query: str, kind: str) -> Item:
+        """Play in Yandex Music's desktop app: its deep link opens the page, and
+        its play button is pressed there (a deep link alone only shows it)."""
+        if self._client is None:
+            raise MusicError(NOT_CONFIGURED, "Yandex Music is not connected")
+        if ref:
+            _, ref_kind, ident = split_ref(ref)
+            item = Item(ref=ref, kind=ref_kind, title="", service_id=SERVICE)
+        elif kind == WAVE:
+            ref_kind, ident = WAVE, "user:onyourwave"
+            item = Item(ref=make_ref(SERVICE, WAVE, ident), kind=WAVE, title="My Wave", service_id=SERVICE)
+        else:
+            found = await self.search(query, kind or TRACK, 1)
+            if not found:
+                raise MusicError(NOT_FOUND, f"Nothing on Yandex Music matches '{query}'")
+            item = found[0]
+            _, ref_kind, ident = split_ref(item.ref)
+        if ref_kind == TRACK and (":" not in ident or not item.title):
+            # A track opens on its album's page: the reference may lack the album.
+            tracks, _, _, _ = await self._resolve(TRACK, ident.split(":")[0])
+            if not tracks:
+                raise MusicError(NOT_FOUND, "There is no such track on Yandex Music")
+            item = _track_item(tracks[0], self._likes)
+            _, _, ident = split_ref(item.ref)
+        link, part = _app_link(ref_kind, ident)
+        steps = _app_steps(
+            APP_TRACK_CONTROLS if ref_kind == TRACK else APP_PAGE_CONTROLS,
+            part,
+            item.title if ref_kind == TRACK else "",
+            press=ref_kind != WAVE,  # play-vibe starts the wave by itself
+        )
+        try:
+            played = await drive(app, [link], steps, self._spawn)
+        except OSError as exc:
+            raise MusicError(UNAVAILABLE, f"Yandex Music's app did not start: {exc}") from exc
+        if played is False:
+            raise MusicError(UNAVAILABLE, "Yandex Music's app did not start playing")
+        return item
 
     async def _start_wave(self, station: str) -> Item:
         """Start a wave ("My Wave" is ``user:onyourwave``) as the official apps

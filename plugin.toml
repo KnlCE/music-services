@@ -54,6 +54,11 @@ schema = """
       "title": "$config.ytmusic_enabled.title",
       "description": "$config.ytmusic_enabled.description"
     },
+    "play_in_apps": {
+      "type": "boolean", "default": true,
+      "title": "$config.play_in_apps.title",
+      "description": "$config.play_in_apps.description"
+    },
     "preferred_service": {
       "type": "string", "default": "auto",
       "enum": ["auto", "yandex", "spotify", "ytmusic"],

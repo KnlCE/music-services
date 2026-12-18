@@ -15,6 +15,8 @@
   "config.ytmd_port.title": "Порт YouTube Music Desktop App",
   "config.ytmusic_enabled.description": "Через плеер Pear Desktop или YouTube Music Desktop App на этом компьютере.",
   "config.ytmusic_enabled.title": "YouTube Music",
+  "config.play_in_apps.title": "Включать в приложениях на компьютере",
+  "config.play_in_apps.description": "Запускает установленное приложение Яндекс Музыки, Spotify или YouTube Music и включает музыку в нём; открытое приложение может перезапуститься. Без приложения музыка играет во вкладке браузера.",
   "listing.description": "Яндекс Музыка, Spotify и YouTube Music в музыкальном плеере Астры: лайк в сервисе, очередь, поиск и запуск голосом.",
   "listing.name": "Music Services",
   "settings.title": "Музыкальные сервисы",
