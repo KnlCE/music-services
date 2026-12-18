@@ -1,7 +1,7 @@
 """Where sign-in tokens live: the OS keyring, else a private file.
 
-Not in the plugin's ``[config]``: Astra stores that as plain JSON and shows it
-in a settings form, and a token is neither something a person types nor
+Not with the plugin's settings (``settings.json``, plain JSON a person can
+open), and never in Astra's: a token is neither something a person types nor
 something they should see. Not in the plugin folder either: a sideloaded
 plugin's folder is its source tree, and an update replaces an installed one.
 

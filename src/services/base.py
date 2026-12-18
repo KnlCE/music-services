@@ -13,10 +13,13 @@ routes a request back to it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..credentials import Credentials
 from ..model import NOT_SUPPORTED, Item, MusicError, ServiceState, Session
+
+if TYPE_CHECKING:
+    from ..apps import App, Apps
 
 
 @dataclass
@@ -28,6 +31,8 @@ class Context:
     changed: Callable[[], None]
     #: Open a page in the user's browser (sign-in pages).
     open_url: Callable[[str], None]
+    #: The services' desktop apps on this computer (``src/apps.py``); ``None`` in tests that start none.
+    apps: Optional["Apps"] = None
 
 
 class Adapter:
@@ -37,6 +42,15 @@ class Adapter:
 
     def __init__(self, ctx: Context):
         self.ctx = ctx
+
+    def desktop_app(self, key: str) -> Optional["App"]:
+        """The service's desktop app this plugin may start and play in, or ``None``:
+        none installed, or the person keeps playback to Astra's browser tab."""
+        apps = self.ctx.apps
+        if apps is None or not self.ctx.settings().get("play_in_apps", True):
+            return None
+        app = getattr(apps, key, None)
+        return app if app is not None and app.installed() else None
 
     # --- lifecycle -----------------------------------------------------------
     async def start(self) -> None:

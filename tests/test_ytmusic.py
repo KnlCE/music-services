@@ -5,8 +5,9 @@ import json
 from collections.abc import Callable
 
 import httpx
+import pytest
 
-from src.model import Session
+from src.model import NOT_SUPPORTED, WAVE, MusicError, Session
 from src.services.base import Context
 from src.services.ytmusic import YouTubeMusicAdapter, _differs, _Pear, _Ytmd
 
@@ -313,3 +314,73 @@ def test_ytmd_lists_automix_with_playable_indices_and_clears_an_idle_queue():
             assert await adapter.queue("ytmusic.ytmd", 10) == ([], -1)
 
     run(scenario())
+
+
+class Catalogue:
+    """YouTube Music's public catalogue: one artist with a radio, one song."""
+
+    def __init__(self):
+        self.watched = []
+
+    def search(self, query, filter_, scope, limit):
+        if filter_ == "artists":
+            return [{"resultType": "artist", "artist": "Oasis", "radioId": "RDEMoasis0radio", "thumbnails": []}]
+        return [{"resultType": "song", "videoId": "6hzrDeceEKc", "title": "Wonderwall",
+                 "artists": [{"name": "Oasis"}], "thumbnails": []}]
+
+    def get_watch_playlist(self, video_id=None, playlist_id=None, limit=25, radio=False):
+        self.watched.append((video_id, playlist_id, radio))
+        return {"tracks": [{"videoId": video_id or "first000000"}, {"videoId": "second00000"}]}
+
+
+def radio_adapter():
+    adapter = YouTubeMusicAdapter(Context(credentials=None, settings=lambda: {}, changed=lambda: None,
+                                          open_url=lambda _u: None))
+    catalogue = Catalogue()
+    adapter._searcher = lambda: catalogue
+    return adapter, catalogue
+
+
+def test_a_radio_for_an_artist_is_the_artists_own():
+    adapter, _ = radio_adapter()
+    for query in ("Oasis", "oasis radio"):
+        item = run(adapter._radio(query))
+        assert (item.ref, item.kind, item.title) == ("ytmusic:wave:RDEMoasis0radio", WAVE, "Oasis")
+
+
+def test_a_song_that_only_finds_some_artist_gets_the_songs_radio():
+    adapter, _ = radio_adapter()
+    assert run(adapter._radio("Wonderwall")).ref == "ytmusic:wave:RDAMVM6hzrDeceEKc"
+
+
+def test_a_radio_plays_its_watch_list_and_a_songs_starts_with_the_song():
+    adapter, catalogue = radio_adapter()
+    assert run(adapter._video_ids(WAVE, "RDAMVM6hzrDeceEKc")) == (["6hzrDeceEKc", "second00000"], "RDAMVM6hzrDeceEKc")
+    assert run(adapter._video_ids(WAVE, "RDEMoasis0radio")) == (["first000000", "second00000"], "RDEMoasis0radio")
+    assert catalogue.watched == [("6hzrDeceEKc", None, True), (None, "RDEMoasis0radio", False)]
+
+
+def test_a_radio_needs_something_to_start_from():
+    adapter, _ = radio_adapter()
+    with pytest.raises(MusicError) as refused:
+        run(adapter._radio("  "))
+    assert refused.value.code == NOT_SUPPORTED
+
+
+def test_ytmd_plays_a_radio_as_its_playlist(monkeypatch):
+    sent = []
+
+    class FakeYtmd:
+        token = "t"
+
+        async def command(self, command, data=None):
+            sent.append((command, data))
+
+    adapter, _ = radio_adapter()
+    adapter._ytmd = FakeYtmd()
+    adapter._session = Session(key="ytmusic.ytmd", service_id="ytmusic")
+    monkeypatch.setattr("src.services.ytmusic._Ytmd", FakeYtmd)
+    item = run(adapter.play("", "Oasis", WAVE, "now", "ytmusic.ytmd"))
+    assert item.kind == WAVE
+    assert sent == [("changeVideo", {"videoId": "first000000", "playlistId": "RDEMoasis0radio"})]
+

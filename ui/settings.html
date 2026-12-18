@@ -4,92 +4,25 @@
 <script src="http://astra-plugin.localhost/bridge/astra-bridge.js"></script>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music services</title>
 <style>
-  body { margin: 0; color-scheme: light dark; }
-  #app { padding: clamp(16px, 4vw, 42px); }
-  .ms-page { display: flex; flex-direction: column; gap: 16px; max-width: 760px; margin: auto; }
-  .ms-page h1 { margin: 0; }
-  .ms-field { display: grid; gap: 6px; margin: 12px 0; }
-  .ms-field label { font-weight: 600; }
-  .ms-field small { color: var(--color-text-muted, inherit); }
-  .ms-page {
-    --ms-edge: color-mix(in srgb, currentColor 28%, transparent);
-    --ms-fill: color-mix(in srgb, currentColor 8%, transparent);
-    --ms-accent: light-dark(#285d52, #a6d6c7);
-    --ms-on-accent: light-dark(#fff, #102c26);
-    overflow-wrap: anywhere;
-  }
-  .ms-field > input, .ms-save {
-    box-sizing: border-box;
-    font: inherit;
-    color: inherit;
-    min-height: 40px;
-    padding: 8px 14px;
-    border: 1px solid var(--ms-edge);
-    border-radius: 10px;
-    background: var(--ms-fill);
-  }
-  .ms-field > input { width: min(100%, 360px); }
-  .ms-options { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
-  .ms-options label { position: relative; cursor: pointer; }
-  .ms-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-  .ms-options span { display: block; padding: 8px 12px; border: 1px solid var(--ms-edge); border-radius: 999px; }
-  .ms-options input:checked + span, .ms-switch:checked, .ms-save:not(:disabled) {
-    color: var(--ms-on-accent);
-    background: var(--ms-accent);
-    border-color: var(--ms-accent);
-  }
-  .ms-switch {
-    appearance: none;
-    display: grid;
-    align-items: center;
-    width: 44px;
-    height: 26px;
-    flex: 0 0 44px;
-    box-sizing: border-box;
-    margin: 0 0 0 auto;
-    padding: 3px;
-    color: inherit;
-    border: 1px solid var(--ms-edge);
-    border-radius: 999px;
-    background: var(--ms-fill);
-    cursor: pointer;
-  }
-  .ms-switch::before { content: ''; width: 16px; height: 16px; border-radius: 50%; background: currentColor; }
-  .ms-switch:checked::before { justify-self: end; }
-  .ms-page :focus-visible, .ms-options input:focus-visible + span { outline: 2px solid var(--ms-accent); outline-offset: 3px; }
-  .ms-advanced { padding: 0 14px; border: 1px solid var(--ms-edge); border-radius: 12px; }
-  .ms-advanced > summary { cursor: pointer; padding: 12px 0; }
-  .ms-guide-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 32px;
-    max-width: 100%;
-    padding: 5px 11px;
-    border: 1px solid var(--ms-edge);
-    border-radius: 9px;
-    color: inherit;
-    background: var(--ms-fill);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .ms-guide-button:hover, .ms-guide-button[aria-expanded='true'] {
-    border-color: var(--ms-accent);
-    background: color-mix(in srgb, var(--ms-accent) 14%, transparent);
-  }
-  .ms-dashboard { margin: 4px 0; color: var(--ms-accent); }
-  .ms-save { align-self: flex-start; cursor: pointer; }
-  .ms-save:disabled, .ms-switch:disabled, .ms-options:disabled { opacity: .55; cursor: default; }
-  .ms-intro { margin: 0; color: var(--color-text-muted); line-height: var(--line-height-body); }
-  .ms-name { font-weight: var(--font-weight-heading); }
-  .ms-detail { margin: 6px 0 0; opacity: .7; font-size: .92em; }
-  .ms-steps { margin: 6px 0 0; padding-left: 20px; }
-  .ms-steps li { margin: 4px 0; }
-  .ms-code { font-family: var(--font-mono, monospace); font-size: 1.35em; letter-spacing: .12em; user-select: all; }
-  .ms-uri { font-family: var(--font-mono, monospace); user-select: all; word-break: break-all; }
-  .ms-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-  .ms-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+  /* A section's body: Astra draws the card and the heading around it, and the
+     Kit draws every control. Only the layout and the plain text are ours. */
+  body { background: transparent; color: var(--color-text); }
+  .ms-body { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+  .ms-lead { margin: 0; color: var(--color-text-muted); line-height: var(--line-height-body, 1.5); max-width: 72ch; }
+  .ms-service { display: flex; flex-direction: column; gap: 10px; }
+  .ms-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ms-note { margin: 0; color: var(--color-text-muted); font-size: .92em; line-height: 1.45; max-width: 72ch; }
+  .ms-error { color: var(--color-danger); }
+  .ms-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  /* A long action ("Connect YouTube Music Desktop App") wraps inside a narrow
+     frame — the plugin's card in Plugins — instead of running past it. */
+  .ms-actions > *, .ms-actions .ui-btn__label { max-width: 100%; min-width: 0; white-space: normal; text-align: start; }
+  .ms-howto__body { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 2px; }
+  .ms-steps { margin: 0; padding-left: 20px; color: var(--color-text-muted); font-size: .92em; line-height: 1.5; }
+  .ms-steps li + li { margin-top: 4px; }
+  .ms-login { display: flex; flex-direction: column; gap: 4px; }
+  .ms-code { margin: 0; font-family: var(--font-mono, ui-monospace, monospace); font-size: 1.35em; letter-spacing: .12em; user-select: all; font-variant-numeric: tabular-nums; }
+  .ms-uri { font-family: var(--font-mono, ui-monospace, monospace); user-select: all; word-break: break-all; color: var(--color-text); }
 </style>
 </head>
 <body><div id="app"></div>

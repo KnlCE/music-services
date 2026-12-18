@@ -15,6 +15,7 @@ DEFAULTS = {
     "spotify_enabled": True,
     "spotify_client_id": "",
     "ytmusic_enabled": True,
+    "play_in_apps": True,
     "preferred_service": "auto",
     "spotify_redirect_port": 43821,
     "pear_port": 26538,
