@@ -94,12 +94,36 @@ def test_an_app_opened_without_the_port_is_restarted_with_it():
     assert opened.page is not None
 
 
+class TakingPage(FakePage):
+    """A running app's page that follows a link handed to a second start."""
+
+    def __init__(self, procs, href="music-application://desktop/album/5"):
+        super().__init__(href)
+        self.procs = procs
+
+    async def evaluate(self, expression):
+        if expression == "location.href" and self.procs.started:
+            return self.href + "/moved"
+        return await super().evaluate(expression)
+
+
 def test_an_app_with_our_port_gets_the_link_as_a_second_start():
     procs = FakeProcesses(running=[7])
-    page = FakePage(href="music-application://desktop/album/5")
+    page = TakingPage(procs)
     opened = run(app(procs, FakeDevTools(procs, page)).open(["link"], 1.0))
     assert procs.started == [["link"]] and procs.stopped == []
     assert opened.page is page and opened.before == "music-application://desktop/album/5"
+
+
+def test_a_running_app_that_ignores_the_link_is_restarted_with_it(monkeypatch):
+    # Its page never moves (a stuck navigation drops every link): a fresh start plays it.
+    monkeypatch.setattr(apps, "HANDOFF_WAIT", 0)
+    procs = FakeProcesses(running=[7])
+    page = FakePage(href="music-application://desktop/album/5")
+    opened = run(app(procs, FakeDevTools(procs, page)).open(["link"], 1.0))
+    assert procs.started == [["link"], ["--remote-debugging-port=39999", "link"]]
+    assert procs.stopped == [7]
+    assert opened.before is None
 
 
 def test_someone_elses_devtools_on_our_port_is_not_driven():

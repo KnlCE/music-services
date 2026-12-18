@@ -43,6 +43,8 @@ FOREGROUND_WAIT = 13.0
 #: (a portable app unpacks itself first).
 BACKGROUND_WAIT = 60.0
 POLL = 0.4
+#: How long a running app has to show it took a link handed to a second start.
+HANDOFF_WAIT = 6.0
 #: How long a stopped app may take to let go of its files and its port.
 STOP_WAIT = 5.0
 
@@ -367,6 +369,16 @@ class App:
                     before = ""
                 if args:
                     await asyncio.to_thread(self._processes.start, exe, args)
+                    if not await self._followed(page, mark, before):
+                        # The app came forward but its page never moved: a running
+                        # copy whose navigation is stuck drops every link (seen with
+                        # Yandex Music after the plugin restarted). A fresh start
+                        # with the link plays it.
+                        log.info("apps: %s ignored the link; restarting it", self.spec.name)
+                        await page.close()
+                        await self._stop(exe)
+                        await asyncio.to_thread(self._processes.start, exe, [port, *args])
+                        return Opened(await self.wait_page(wait), None)
                 return Opened(page, before)
             if page is not None:
                 await page.close()  # someone else's DevTools on our port: not ours to drive
@@ -374,6 +386,20 @@ class App:
             await self._stop(exe)
             await asyncio.to_thread(self._processes.start, exe, [port, *args])
         return Opened(await self.wait_page(wait), None)
+
+    async def _followed(self, page: Page, mark: str, before: str) -> bool:
+        """Whether a running app's page moved off ``before`` after a link was handed to it."""
+        end = self._clock() + HANDOFF_WAIT
+        while True:
+            try:
+                now = str(await page.evaluate(mark) or "")
+            except (RuntimeError, asyncio.TimeoutError):
+                now = before
+            if now != before:
+                return True
+            if self._clock() >= end:
+                return False
+            await asyncio.sleep(POLL)
 
     async def attach(self) -> Optional[Page]:
         """The app's page when it already runs with our port; never starts or
