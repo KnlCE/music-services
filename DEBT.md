@@ -11,15 +11,18 @@ not been tried against a live service yet.
   them stops the press (the request then answers "did not start playing").
 - What the Yandex Music app plays (for its like) is read from its player bar
   every 2 s by the app's test ids (`PLAYERBAR_DESKTOP`, `TRACK_TITLE`,
-  `LIKE_BUTTON` with `aria-pressed`). Read from the app's bundle, not yet
-  against a running app. Without them the app's song has no heart in Astra.
+  `LIKE_BUTTON` with `aria-pressed`); an app update that renames them leaves
+  the app's song without a heart in Astra.
+- The Yandex Music app can stop following links altogether: it comes forward,
+  but its router no longer moves, whoever asks (seen after the plugin
+  restarted). The plugin then restarts the app with the link (`App.open`);
+  why the router sticks is not known.
 - The DevTools port stays open on 127.0.0.1 while the app runs; any program
   of this user can drive the app through it.
 - A start slower than a play request (13 s) answers at once and finishes in
   the background; a failure there is only logged.
-- Not tried against a live app yet: a Yandex album, artist, playlist or wave
-  page (only a track was), whether the app page's address carries the ids
-  `_navigated_script` waits for, Spotify's restart from a running app.
+- Not tried against a live app yet: a Yandex album, artist or playlist page
+  (a track and a wave were), Spotify's restart from a running app.
 
 ## Not verified live
 
