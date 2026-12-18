@@ -44,7 +44,7 @@ def test_no_config_the_daemon_can_deliver_crashes_this_plugin(credentials, setti
 def test_it_declares_its_settings_block(credentials, settings_store):
     with Harness(MusicServices(credentials, settings_store)).with_config(ALL_OFF) as h:
         [panel] = h.ui_contributions()
-        assert panel.slot == "page.custom"
+        assert panel.slot == "settings.custom"
         assert panel.id == "settings"
         assert panel.url == "settings.html"
         assert panel.label == "$settings.title"

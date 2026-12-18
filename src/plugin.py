@@ -79,7 +79,6 @@ UI_KEYS = (
     "ui.connect",
     "ui.disconnect",
     "ui.howTo",
-    "ui.turnedOff",
     "ui.failed",
     "ui.serviceError",
     "ui.status.connecting",
@@ -103,13 +102,12 @@ UI_KEYS = (
     "ui.ytmusic.connectYtmd",
     "ui.ytmusic.pearWaiting",
     "ui.ytmusic.ytmdCode",
-    "ui.ytmusic.browser",
     "ui.ytmusic.getPear",
     "ui.ytmusic.getYtmd",
     "ui.browserMoved",
 )
 
-#: `[config]` switch per adapter.
+#: The on/off setting per adapter.
 ENABLE_KEYS = {
     "yandex": "yandex_enabled",
     "spotify": "spotify_enabled",
@@ -318,7 +316,7 @@ class MusicServices(Plugin):
         return [
             UiContribution(
                 id="settings",
-                slot="page.custom",
+                slot="settings.custom",
                 url="settings.html",
                 label="$settings.title",
                 icon_svg=SETTINGS_ICON,

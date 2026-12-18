@@ -38,12 +38,13 @@ browser). Earlier versions of this plugin listened for the extension on port
 
 ## Setting it up
 
-Open the **Music services** tab in Astra. The page follows Astra’s interface
-language and brings connection instructions and settings together.
+Open **Settings → Music services** in Astra (the same section is on the
+plugin's card in Plugins). It follows Astra's interface language and brings
+connection instructions and settings together; a setting is saved as it changes.
 
 - **Yandex Music** — press Connect, enter the code on the Yandex page.
 - **Spotify** — create an app at developer.spotify.com, add the Redirect URI
-  the block shows, paste the Client ID into this plugin's settings, Connect.
+  the section shows, paste the Client ID into its field, Connect.
 - **YouTube Music** — turn on the API Server (Pear Desktop) or the Companion
   server (YouTube Music Desktop App), then Connect and approve in the app.
 
